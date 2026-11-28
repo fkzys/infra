@@ -55,6 +55,7 @@ class ServiceDeployer:
         self.setup_dirs = config.get('setup_dirs', [])
         self.restart_cmd = config.get('restart_cmd')
         self.secrets_hooks = config.get('secrets_hooks', [])
+        self.pre_deploy = config.get('pre_deploy')
         self.context_builder = config.get('context_builder')
         self.templates_dir = config['templates_dir']
         self.secrets_file = config['secrets_file']
@@ -151,11 +152,16 @@ class ServiceDeployer:
                 print()
         return True
 
-    def deploy(self, hosts, secrets, env, instance_name=None, no_restart=False):
+    def deploy(self, hosts, secrets, env, instance_name=None, no_restart=False,
+               force_restart=False):
         ctx = self._build_context(secrets, instance_name)
         target, port = self._get_target(hosts, secrets, instance_name)
         label = instance_name or self._get_host_ref(secrets)
         print(f"\033[1;33m→\033[0m deploying {label} to {target}")
+
+        if self.pre_deploy:
+            cmd = self.pre_deploy(secrets, instance_name) if callable(self.pre_deploy) else self.pre_deploy
+            ssh_run(target, cmd, port)
 
         files = self.files(secrets, instance_name) if callable(self.files) else self.files
         setup_dirs = self.setup_dirs(secrets, instance_name) if callable(self.setup_dirs) else self.setup_dirs
@@ -194,7 +200,7 @@ class ServiceDeployer:
         for hook in self.secrets_hooks:
             hook(secrets, target, port)
 
-        if not no_restart and changed and self.restart_cmd:
+        if not no_restart and self.restart_cmd and (changed or force_restart):
             if callable(self.restart_cmd):
                 cmd = self.restart_cmd(secrets, instance_name)
             else:
@@ -202,7 +208,8 @@ class ServiceDeployer:
             ssh_run(target, cmd, port)
             print(f"  \033[0;32m✓\033[0m restarted")
         elif not changed:
-            print(f"  \033[0;32m✓\033[0m no changes")
+            hint = '; use --restart to restart' if self.restart_cmd and not no_restart else ''
+            print(f"  \033[0;32m✓\033[0m no changes{hint}")
 
         print(f"\033[0;32m✓\033[0m {label} done\n")
 
@@ -212,7 +219,10 @@ class ServiceDeployer:
         parser.add_argument('instance', nargs='*')
         parser.add_argument('-s', '--secrets', default=str(self.secrets_file))
         parser.add_argument('--all', action='store_true')
-        parser.add_argument('--no-restart', action='store_true')
+        restart = parser.add_mutually_exclusive_group()
+        restart.add_argument('--no-restart', action='store_true')
+        restart.add_argument('--restart', action='store_true',
+                            help='restart even if no files changed')
         args = parser.parse_args()
 
         secrets = decrypt_sops(Path(args.secrets))
@@ -248,7 +258,8 @@ class ServiceDeployer:
                     if not self.diff(hosts, secrets, env, inst):
                         failed.append(inst)
                 elif args.command == 'deploy':
-                    self.deploy(hosts, secrets, env, inst, no_restart=args.no_restart)
+                    self.deploy(hosts, secrets, env, inst, no_restart=args.no_restart,
+                                force_restart=args.restart)
 
             if failed:
                 print(f"---\n\033[1;33mResult:\033[0m\n{len(failed)} of {len(instances)} unreachable: "
@@ -266,4 +277,5 @@ class ServiceDeployer:
                 if not self.diff(hosts, secrets, env):
                     sys.exit(1)
             elif args.command == 'deploy':
-                self.deploy(hosts, secrets, env, no_restart=args.no_restart)
+                self.deploy(hosts, secrets, env, no_restart=args.no_restart,
+                            force_restart=args.restart)

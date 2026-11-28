@@ -754,6 +754,39 @@ class TestServiceDeployer:
         assert len(restart_calls) == 0
         assert "no changes" in capsys.readouterr().out
 
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_force_restart_when_unchanged(self, mock_ssh, mock_opts, mock_rsync, tmp_path, capsys):
+        (tmp_path / "t.j2").write_text("content\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/opt/conf")],
+            restart_cmd="systemctl restart svc",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path), force_restart=True)
+        restart_calls = [c for c in mock_ssh.call_args_list if "restart" in str(c)]
+        assert len(restart_calls) == 1
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_unchanged_suggests_restart(self, mock_ssh, mock_opts, mock_rsync, tmp_path, capsys):
+        (tmp_path / "t.j2").write_text("content\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/opt/conf")],
+            restart_cmd="systemctl restart svc",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert "use --restart" in capsys.readouterr().out
+
     @patch("lib.deploy.rsync_file", return_value=True)
     @patch("lib.deploy._apply_opts")
     @patch("lib.deploy.ssh_run")
@@ -940,6 +973,40 @@ class TestServiceDeployer:
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
         mkdir_calls = [str(c) for c in mock_ssh.call_args_list if "mkdir" in str(c)]
         assert any("/opt/static/data" in c for c in mkdir_calls)
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_runs_pre_deploy_before_dirs(self, mock_ssh, mock_rsync, tmp_path):
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/opt/conf")],
+            setup_dirs=["/opt/svc"],
+            pre_deploy="useradd svc",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        calls = [str(c) for c in mock_ssh.call_args_list]
+        pre = next(i for i, c in enumerate(calls) if "useradd" in c)
+        mkdir = next(i for i, c in enumerate(calls) if "mkdir" in c)
+        assert pre < mkdir
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_callable_pre_deploy(self, mock_ssh, mock_rsync, tmp_path):
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/opt/conf")],
+            pre_deploy=lambda secrets, instance_name: f"useradd {secrets['host']}",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert any("useradd srv1" in str(c) for c in mock_ssh.call_args_list)
 
 
 class TestDiff:
