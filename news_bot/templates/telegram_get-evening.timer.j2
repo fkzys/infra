@@ -1,0 +1,11 @@
+[Unit]
+Description=Run telegram_get at 18:00 (08:00–18:00 window)
+
+[Timer]
+OnCalendar=*-*-* 18:00:00
+Persistent=false
+AccuracySec=1s
+Unit=2-telegram_get@10.service
+
+[Install]
+WantedBy=timers.target

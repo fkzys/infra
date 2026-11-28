@@ -1,0 +1,18 @@
+[Unit]
+Description=News bot (Telegram broadcast daemon)
+After=network.target
+
+[Container]
+Image=ghcr.io/fkzys/news_bot:{{ version }}
+ContainerName=news_bot
+Pod=news_bot.pod
+EnvironmentFile={{ config_dir }}/news_bot.conf
+Volume={{ state_dir }}:/app/state:Z
+Exec=/app/telegram_bot.py --listen-host 0.0.0.0
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
