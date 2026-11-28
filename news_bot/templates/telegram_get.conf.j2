@@ -1,0 +1,15 @@
+# Managed by infra repo.
+TELEGRAM_GET_API_ID={{ tg_get.api_id }}
+TELEGRAM_GET_API_HASH={{ tg_get.api_hash }}
+TELEGRAM_GET_SESSION_STRING={{ tg_get.session_string }}
+TELEGRAM_GET_CHAT={{ channels_csv }}
+# One key for all endpoints, or comma-separated keys paired with
+# TELEGRAM_GET_LLM_ENDPOINT by position.
+TELEGRAM_GET_LLM_KEY={{ llm_key_csv }}
+# Models pair with endpoints by position too.
+TELEGRAM_GET_LLM_ENDPOINT={{ endpoints_csv }}
+TELEGRAM_GET_LLM_MODEL={{ models_csv }}
+TELEGRAM_GET_LLM_PROMPT_FILE={{ prompt_file }}
+TELEGRAM_GET_SOCKS_PROXY={{ tg_get.socks | default('') }}
+TELEGRAM_GET_BOT_URL=http://127.0.0.1:8787/publish
+TELEGRAM_GET_BOT_PUBLISH_TOKEN={{ bot.publish_token }}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Fetch Telegram channels, summarise with an LLM, publish to the bot (%i h window)
+After=network.target 1-news_bot.service
+Wants=1-news_bot.service
+
+[Container]
+Image=ghcr.io/fkzys/news_bot:{{ version }}
+ContainerName=telegram_get_%i
+Pod=news_bot.pod
+EnvironmentFile={{ config_dir }}/telegram_get.conf
+Volume={{ config_dir }}:/app/config:ro,Z
+Exec=/app/telegram_get.py --offset-hours %i
+
+[Service]
+Restart=no
