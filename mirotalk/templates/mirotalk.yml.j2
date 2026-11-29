@@ -1,0 +1,13 @@
+{% from 'traefik.j2' import router, service with context %}
+{% set routes = [
+  {'name': 'mirotalk', 'host': mirotalk.domain, 'service': 'mirotalk', 'port': mirotalk_port},
+] %}
+http:
+  routers:
+{% for r in routes %}
+{{ router(r) | indent(4, true) | trim('\n') }}
+{% endfor %}
+  services:
+{% for r in routes %}
+{{ service(r) | indent(4, true) | trim('\n') }}
+{% endfor %}

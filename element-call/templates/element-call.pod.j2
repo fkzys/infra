@@ -1,4 +1,15 @@
 [Pod]
 PodName=element-call-pod
+Network={{ pasta_network }}
+# Containers in this pod share its network namespace, so host entries must be
+# set on the pod, not on lk-jwt's container. This sends lk-jwt's
+# .well-known/OpenID and LiveKit Twirp HTTPS calls through the pod-local :443
+# proxy.
+AddHost={{ synapse.server_name }}:127.0.0.1
+{% if livekit.rtc_domain != synapse.server_name %}
+AddHost={{ livekit.rtc_domain }}:127.0.0.1
+{% endif %}
+PublishPort=127.0.0.1:{{ livekit_port }}:7880
+PublishPort=127.0.0.1:{{ lk_jwt_port }}:8080
 PublishPort=7881:7881/tcp
 PublishPort=50100-50200:50100-50200/udp

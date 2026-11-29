@@ -16,6 +16,9 @@ deployer = ServiceDeployer({
         ('11-overcommit_memory.conf.j2', '/etc/sysctl.d/11-overcommit_memory.conf'),
         ('10-default.network.j2', '/etc/systemd/network/10-default.network'),
         ('journald.conf.j2', '/etc/systemd/journald.conf'),
+        ('storage-btrfs.conf.j2', '/etc/containers/storage.rootless.conf.d/99-btrfs.conf',
+         {'owner': 'root:root', 'mode': '0644'}),
+        ('config.fish.j2', '/root/.config/fish/config.fish', {'owner': 'root:root', 'mode': '0644'}),
         ('paccache.timer.j2', '/etc/systemd/system/10-paccache_user.timer'),
         ('paccache.service.j2', '/etc/systemd/system/10-paccache_user.service'),
         ('btrfs-scrub.timer.j2', '/etc/systemd/system/10-btrfs_scrub.timer'),
@@ -23,6 +26,7 @@ deployer = ServiceDeployer({
         ('sysctl-boot.timer.j2', '/etc/systemd/system/10-sysctl_user.timer'),
         ('sysctl-boot.service.j2', '/etc/systemd/system/10-sysctl_user.service'),
     ],
+    'setup_dirs': ['/etc/containers/storage.rootless.conf.d'],
     'restart_cmd': (
         'sshd -t && '
         'systemctl daemon-reload && '

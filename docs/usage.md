@@ -22,13 +22,13 @@ deployer = ServiceDeployer({
     'files': [
         ('myservice.container.j2', '/etc/containers/systemd/myservice.container'),
         ('config.yml.j2', '/opt/podman/myservice/config.yml'),
-        ('secret.conf.j2', '/etc/myservice/secret.conf', {'owner': 'root:root', 'mode': '600'}),
+        ('secret.conf.j2', '/etc/myservice/secret.conf', {'owner': 'root:root', 'mode': '0600'}),
     ],
     'setup_dirs': ['/opt/podman/myservice'],
     # string — same command for every instance:
     'restart_cmd': 'systemctl daemon-reload && systemctl restart myservice',
     # or callable(secrets, instance_name) — dynamic command per instance:
-    # 'restart_cmd': lambda secrets, instance_name: f"podman pull {secrets['instances'][instance_name]['image']} && systemctl restart myservice",
+    # 'restart_cmd': lambda secrets, instance_name: f"systemctl --user restart myservice-{instance_name}",
 })
 
 if __name__ == '__main__':
@@ -37,6 +37,8 @@ if __name__ == '__main__':
 
 5. Test: `render` then `diff` then `deploy`
 
+Rootless services use `RootlessLayout.for_service(BASE.name)` from `lib/rootless.py`; the host user is the directory name as-is. Paths, directory modes and unit restarts come from that layout instead of hardcoded values.
+
 ## File and directory permissions
 
 Files in the `files` list support an optional third element — a dict with `owner` and/or `mode`:
@@ -44,9 +46,9 @@ Files in the `files` list support an optional third element — a dict with `own
 ```python
 'files': [
     ('config.yml.j2', '/opt/podman/myservice/config.yml'),                           # no perms
-    ('wg0.conf.j2', '/etc/wireguard/wg0.conf', {'owner': 'root:root', 'mode': '600'}),   # both
-    ('opencloud.proxy.yaml.j2', '/opt/podman/opencloud/config/proxy.yaml', {'owner': '1000:1000', 'mode': '640'}),  # owner + mode
-    ('backup.sh.j2', '/root/scripts/backup.sh', {'owner': 'root:root', 'mode': '700'}),  # script
+    ('wg0.conf.j2', '/etc/wireguard/wg0.conf', {'owner': 'root:root', 'mode': '0600'}),   # both
+    ('opencloud.proxy.yaml.j2', '/home/opencloud/podman/opencloud/config/proxy.yaml', {'owner': 'opencloud:opencloud', 'mode': '0640'}),  # owner + mode
+    ('backup.sh.j2', '/root/scripts/backup.sh', {'owner': 'root:root', 'mode': '0700'}),  # script
 ]
 ```
 
@@ -57,8 +59,8 @@ Directories in `setup_dirs` accept the same optional `{'owner', 'mode'}` dict:
 ```python
 'setup_dirs': [
     '/root/scripts',
-    ('/opt/podman/opencloud', {'owner': '1000:1000'}),
-    ('/opt/podman/opencloud/config', {'owner': '1000:1000', 'mode': '750'}),
+    ('/home/opencloud/podman/opencloud', {'owner': 'opencloud:opencloud'}),
+    ('/home/opencloud/podman/opencloud/config', {'owner': 'opencloud:opencloud', 'mode': '0750'}),
 ],
 ```
 
@@ -75,13 +77,14 @@ Unlike file permissions, directory permissions are not shown in `render`/`diff`.
 
 # Dynamic — receives (secrets, instance_name), returns command string
 'restart_cmd': lambda secrets, instance_name: (
-    f"podman pull {secrets['instances'][instance_name]['image']}"
-    f" && systemctl daemon-reload"
-    f" && systemctl restart myservice"
+    f"systemctl --user daemon-reload"
+    f" && systemctl --user restart myservice-{instance_name}"
 ),
 ```
 
-Useful when the restart command depends on per-instance secrets (e.g. pulling a specific container image before restarting).
+Useful when the restart command depends on per-instance secrets or unit names.
+
+Deploys never pull images explicitly — Podman pulls the configured image when the unit starts.
 
 ## Dynamic file paths
 
@@ -147,7 +150,7 @@ rm -rf "${XDG_RUNTIME_DIR:-$HOME/.ssh}/infra-cm"
 
 ## CLI
 
-### Single-instance (synapse, opencloud, element, element-call, mirotalk, backup)
+### Single-instance (synapse, opencloud, element, element-call, mirotalk, news_bot, backup)
 
 ```bash
 cd synapse/
@@ -248,7 +251,7 @@ Wildcard certificate is managed centrally by `certs/deploy.py`:
 1. Obtains `*.example.com` from Google ACME via Cloudflare DNS challenge using [lego](https://github.com/go-acme/lego)
 2. Uses a local DoH proxy ([dnsproxy](https://github.com/AdguardTeam/dnsproxy)) to bypass DNS caching during propagation checks
 3. Stores certificate locally in `.certstore/`
-4. Distributes cert and key to `/etc/ssl/certs/` and `/etc/ssl/private/` on target servers via rsync
+4. Distributes cert and key to `/opt/podman/tls/` on target servers via rsync
 5. Triggers Traefik config reload via `touch` on dynamic config (no restart needed)
 
 ```bash
@@ -261,10 +264,11 @@ python deploy.py distribute server1    # specific server
 python deploy.py renew                 # issue if <30 days + distribute
 ```
 
-Traefik reads certificates from `/etc/ssl/` via file provider with `watch: true`, updating the\
-cert files and touching the dynamic config is enough, no container restart required.
+Traefik reads certificates from `/etc/ssl/tls/` via file provider with `watch: true`; the host directory
+`/opt/podman/tls/` is mounted read-only there. Updating the cert files and touching the dynamic config
+is enough, no container restart required.
 
-The same wildcard certificate is used by other native services — they read directly from `/etc/ssl/` on the host.
+The same wildcard certificate is used by other native services — they read directly from `/opt/podman/tls/` on the host.
 
 ## License
 

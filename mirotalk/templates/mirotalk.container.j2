@@ -2,27 +2,18 @@
 Description=mirotalk-sfu container
 
 [Container]
-Image=docker.io/mirotalk/sfu:latest
+Image={{ mirotalk.image | default('docker.io/mirotalk/sfu:latest', true) }}
 ContainerName=mirotalk_sfu_1
-EnvironmentFile=/opt/podman/mirotalk/mirotalk.env
+Network={{ pasta_network }}
+UserNS=keep-id:uid={{ mirotalk_uid }},gid={{ mirotalk_gid }}
+EnvironmentFile={{ mirotalk_env_path }}
+PublishPort=127.0.0.1:{{ mirotalk_port }}:3010
 PublishPort=40000-40100:40000-40100/udp
 PublishPort=40000-40100:40000-40100/tcp
-
-Label=service="mirotalk-sfu"
-Label=traefik.enable=true
-Label=traefik.http.routers.http-mirotalk-sfu.entryPoints=http
-Label=traefik.http.routers.http-mirotalk-sfu.rule=Host(`{{ mirotalk.domain }}`)
-Label=traefik.http.routers.http-mirotalk-sfu.middlewares=https_redirect@file
-Label=traefik.http.routers.https-mirotalk-sfu.entryPoints=https
-Label=traefik.http.routers.https-mirotalk-sfu.rule=Host(`{{ mirotalk.domain }}`)
-Label=traefik.http.routers.https-mirotalk-sfu.middlewares=secure-header@file
-Label=traefik.http.routers.https-mirotalk-sfu.service=mirotalk-sfu
-Label=traefik.http.routers.https-mirotalk-sfu.tls=true
-Label=traefik.http.routers.https-mirotalk-sfu.tls.domains[0].main={{ mirotalk.domain }}
-Label=traefik.http.services.mirotalk-sfu.loadbalancer.server.port=3010
+Volume=/etc/localtime:/etc/localtime:ro
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

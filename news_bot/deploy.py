@@ -15,12 +15,12 @@ def _csv(value) -> str:
     return '' if value is None else str(value)
 
 
-def _layout(secrets, instance_name=None):
-    return RootlessLayout.from_secrets(secrets)
+def _layout(instance_name=None):
+    return RootlessLayout.for_service(BASE.name)
 
 
 def build_context(secrets, instance_name=None):
-    layout = _layout(secrets)
+    layout = _layout()
     raw = secrets.get('tg_get') or {}
     tg = {
         **raw,
@@ -30,14 +30,11 @@ def build_context(secrets, instance_name=None):
     }
     bot = secrets.get('bot') or {}
     has_prompt = bool(tg['llm_prompt'].strip())
-    version = str(secrets.get('image') or '').strip() or 'latest'
     return {
         **secrets,
         **layout.as_context(),
         'bot': bot,
         'tg_get': tg,
-        'version': version,
-        'has_users': bool(str(bot.get('users') or '').strip()),
         'channels_csv': _csv(tg.get('channels')),
         'endpoints_csv': _csv(tg['endpoints']),
         'models_csv': _csv(tg['models']),
@@ -48,27 +45,25 @@ def build_context(secrets, instance_name=None):
 
 
 def make_files(secrets, instance_name=None):
-    layout = _layout(secrets)
+    layout = _layout()
     files = [
-        ('storage.conf.j2', layout.storage_conf, layout.opts('644')),
-        ('99-driver.conf.j2', f'{layout.storage_conf_dir}/99-driver.conf', layout.opts('644')),
-        ('news_bot.pod.j2', layout.quadlet('news_bot.pod'), layout.opts('644')),
-        ('1-news_bot.container.j2', layout.quadlet('1-news_bot.container'), layout.opts('644')),
-        ('2-telegram_get@.container.j2', layout.quadlet('2-telegram_get@.container'), layout.opts('644')),
-        ('telegram_get-morning.timer.j2', layout.user_unit('telegram_get-morning.timer'), layout.opts('644')),
-        ('telegram_get-evening.timer.j2', layout.user_unit('telegram_get-evening.timer'), layout.opts('644')),
-        ('news_bot.conf.j2', layout.config('news_bot.conf'), layout.opts('600')),
-        ('telegram_get.conf.j2', layout.config('telegram_get.conf'), layout.opts('600')),
+        ('news_bot.pod.j2', layout.quadlet('news_bot.pod'), layout.opts('0644')),
+        ('1-news_bot.container.j2', layout.quadlet('1-news_bot.container'), layout.opts('0644')),
+        ('2-telegram_get@.container.j2', layout.quadlet('2-telegram_get@.container'), layout.opts('0644')),
+        ('telegram_get-morning.timer.j2', layout.user_unit('telegram_get-morning.timer'), layout.opts('0644')),
+        ('telegram_get-evening.timer.j2', layout.user_unit('telegram_get-evening.timer'), layout.opts('0644')),
+        ('news_bot.conf.j2', layout.config('news_bot.conf'), layout.opts('0600')),
+        ('telegram_get.conf.j2', layout.config('telegram_get.conf'), layout.opts('0600')),
     ]
     if (secrets.get('tg_get') or {}).get('llm_prompt') or (secrets.get('tg_get') or {}).get('prompt'):
-        files.append(('telegram_get.prompt.j2', layout.config('telegram_get.prompt'), layout.opts('600')))
+        files.append(('telegram_get.prompt.j2', layout.config('telegram_get.prompt'), layout.opts('0644')))
     if str((secrets.get('bot') or {}).get('users') or '').strip():
-        files.append(('tokens.txt.j2', layout.state('tokens.txt'), layout.opts('600')))
+        files.append(('tokens.txt.j2', layout.state('tokens.txt'), layout.opts('0600')))
     return files
 
 
 def restart_cmd(secrets, instance_name=None):
-    layout = _layout(secrets)
+    layout = _layout()
     rc = layout.runuser('')
     check = f'{rc}systemctl --user show 1-news_bot.service -p LoadState --value | grep -qx loaded'
     msg = ('1-news_bot.service was not generated; check ~/.config/containers/systemd '
@@ -87,8 +82,8 @@ deployer = ServiceDeployer({
     'secrets_file': BASE / 'secrets' / 'secrets.enc.yaml',
     'context_builder': build_context,
     'files': make_files,
-    'setup_dirs': lambda secrets, instance_name=None: _layout(secrets).dirs(),
-    'pre_deploy': lambda secrets, instance_name=None: _layout(secrets).prepare_cmd(),
+    'setup_dirs': lambda secrets, instance_name=None: _layout().dirs(config_mode='0711'),
+    'pre_deploy': lambda secrets, instance_name=None: _layout().prepare_cmd(),
     'restart_cmd': restart_cmd,
 })
 

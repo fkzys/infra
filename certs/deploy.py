@@ -3,7 +3,7 @@
 Centralized wildcard certificate management.
 
 Obtains a wildcard cert from Google ACME via Cloudflare DNS challenge
-using lego, stores locally, distributes to /etc/ssl/ on remote servers.
+using lego, stores locally, distributes to /opt/podman/tls/ on remote servers.
 
 Usage:
     python deploy.py status
@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib.sops import decrypt_sops
 from lib.deploy import load_hosts, resolve_target
 from lib.remote import ssh_run, rsync_file
+from lib.rootless import TLS_DIR
 
 BASE = Path(__file__).parent
 CERT_STORE = BASE / ".certstore"
@@ -142,7 +143,7 @@ def issue(secrets: dict, force: bool = False) -> bool:
 
 
 def distribute(secrets: dict, hosts: dict, only_host: str = None):
-    """Push certificate and key to target servers at /etc/ssl/."""
+    """Push certificate and key to target servers at /opt/podman/tls/."""
     domain = secrets["domain"]
     crt, key = cert_paths(domain)
 
@@ -150,8 +151,8 @@ def distribute(secrets: dict, hosts: dict, only_host: str = None):
         print("ERROR: no certificate in store, run 'issue' first", file=sys.stderr)
         sys.exit(1)
 
-    remote_crt = f"/etc/ssl/certs/{domain}.crt"
-    remote_key = f"/etc/ssl/private/{domain}.key"
+    remote_crt = f"{TLS_DIR}/{domain}.crt"
+    remote_key = f"{TLS_DIR}/{domain}.key"
 
     targets = secrets["targets"]
     if only_host:
@@ -166,7 +167,7 @@ def distribute(secrets: dict, hosts: dict, only_host: str = None):
         target, port = resolve_target(hosts, host_ref)
         print(f"\n\033[1;36m── {host_ref} ({target}) ──\033[0m")
 
-        ssh_run(target, "mkdir -p /etc/ssl/certs /etc/ssl/private", port)
+        ssh_run(target, f"mkdir -p {TLS_DIR}", port)
 
         changed = False
 
@@ -182,7 +183,14 @@ def distribute(secrets: dict, hosts: dict, only_host: str = None):
         else:
             print(f"  \033[0;32m✓\033[0m {remote_key} unchanged")
 
-        ssh_run(target, f"chmod 644 {remote_crt} && chmod 600 {remote_key}", port)
+        ssh_run(
+            target,
+            "if id -u sing-box >/dev/null 2>&1; then owner=sing-box; else owner=root; fi; "
+            "if getent group traefik >/dev/null 2>&1; then group=traefik; else group=root; fi; "
+            f"chown \"$owner:$group\" {TLS_DIR} {remote_crt} {remote_key}; "
+            f"chmod 750 {TLS_DIR}; chmod 640 {remote_crt} {remote_key}",
+            port,
+        )
 
         if changed and "post_deploy" in t:
             ssh_run(target, t["post_deploy"], port)

@@ -1,2 +1,5 @@
 [Pod]
 PodName=synapse-pod
+Network={{ pasta_network }}
+UserNS=keep-id:uid={{ synapse_uid }},gid={{ synapse_gid }}
+PublishPort=127.0.0.1:{{ synapse_port }}:8008

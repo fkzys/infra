@@ -1,2 +1,9 @@
 [Pod]
 PodName=opencloud-pod
+Network={{ pasta_network }}
+UserNS=keep-id:uid={{ opencloud_uid }},gid={{ opencloud_gid }}
+# OpenCloud verifies its own OIDC discovery over https://<domain>:443.
+# Rootless Traefik is on :8443; resolve the public name to pod loopback and
+# let opencloud-hairpin-proxy forward :443 to rootless Traefik.
+AddHost={{ opencloud.domain }}:127.0.0.1
+PublishPort=127.0.0.1:{{ opencloud_port }}:9200

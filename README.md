@@ -23,16 +23,19 @@ All templated, versioned and deployed over SSH or distributed via Gcore Edge Sto
     - [Secrets structure](docs/structure.md#secrets-structure)
     - [What gets deployed where](docs/structure.md#what-gets-deployed-where)
     - [Remote server layout](docs/structure.md#remote-server-layout)
+    - [Rootless home layout](docs/structure.md#rootless-home-layout)
     - [Router layout](docs/structure.md#router-layout)
 
 - **[notes](docs/notes.md)**
     - [Single-instance vs multi-instance](docs/notes.md#single-instance-vs-multi-instance)
     - [Containerized vs native](docs/notes.md#containerized-vs-native)
+    - [Rootless host users](docs/notes.md#rootless-host-users)
     - [Traefik middleware notes](docs/notes.md#traefik-middleware-notes)
     - [Pod vs shared network](docs/notes.md#pod-vs-shared-network)
     - [OpenCloud](docs/notes.md#opencloud)
     - [Sing-box](docs/notes.md#sing-box)
     - [MatrixRTC / LiveKit AS](docs/notes.md#matrixrtc--livekit-as)
+    - [news_bot](docs/notes.md#news_bot)
 
 ## Stack
 
@@ -50,6 +53,7 @@ All templated, versioned and deployed over SSH or distributed via Gcore Edge Sto
 | `metrics` | Prometheus + Node Exporter + Grafana |
 | `i2p` | I2P anonymous overlay network (i2pd daemon, native, no container) |
 | `mirotalk` | MiroTalk SFU — WebRTC video conferencing (Podman container) |
+| `news_bot` | Telegram broadcast bot + channel summarizer (rootless Podman pod) |
 | `wireguard` | WireGuard mesh + client tunnels (native, no container) |
 | `sing-box` | Proxy server + client/router config generator with Gcore Edge Storage distribution |
 | `router` | OpenWrt router configs: nftables tproxy, network, wireless, firewall, dhcp — distributed via Gcore Edge Storage |

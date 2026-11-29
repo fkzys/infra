@@ -15,8 +15,8 @@
       ],
       "tls": {
         "enabled": true,
-        "certificate_path": "/etc/ssl/certs/{{ common.domain }}.crt",
-        "key_path": "/etc/ssl/private/{{ common.domain }}.key"
+        "certificate_path": "/etc/ssl/tls/{{ common.domain }}.crt",
+        "key_path": "/etc/ssl/tls/{{ common.domain }}.key"
       }
     }
 {% if wlb and not wlb.direct %}
