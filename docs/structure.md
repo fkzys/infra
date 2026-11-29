@@ -33,53 +33,95 @@ targets:
     post_deploy: "touch /opt/podman/traefik/settings/dynamic/dynamic_tls.yml"
 ```
 
-### Single-instance secrets
+### synapse secrets
 
 ```yaml
 host: server1
 
 synapse:
+  image: "..."                 # optional
   server_name: matrix.example.com
   matrix_rtc_domain: rtc.example.com
   postgres_password: "..."
-```
+  registration_shared_secret: "..."
+  signing_key: "..."
 
-### news_bot secrets
-
-`news_bot` keeps its own secrets file with `bot` and `tg_get` blocks; the exact keys are
-defined by `news_bot/deploy.py`. The optional `image` key overrides the image pinned in
-the container templates. `bot.language` selects the bot's own message language (`en` or
-`ru`, default `en`). `user` and `home` are ignored because the host user is derived
-from the service directory name.
-
-### synapse lk-jwt AS secrets
-
-`synapse/secrets/secrets.enc.yaml` additionally contains only the AS token pair:
-
-```yaml
-livekit:
+livekit:                       # AS token pair, must match element-call/secrets/secrets.enc.yaml
   as_token: "..."
   hs_token: "..."
 ```
 
-The values must match `element-call/secrets/secrets.enc.yaml`.\
-Synapse does not need `livekit.rtc_domain`, `livekit.key` or `livekit.secret`.
+Synapse renders the token pair into its AS registration file; element-call renders it into
+the lk-jwt registration file. Rotate both copies together. Synapse does not need
+`livekit.rtc_domain`, `livekit.key` or `livekit.secret`.
 
-### Multi-instance secrets
+### element secrets
+
+```yaml
+host: server1
+
+element:
+  matrix_domain: matrix.example.com
+  element_domain: element.example.com
+  matrix_rtc_domain: rtc.example.com
+  admin_domain: admin.example.com
+```
+
+### news_bot secrets
+
+```yaml
+host: server1
+image: "..."                   # optional
+
+bot:
+  language: en                 # en
+  token: "..."
+  publish_token: "..."
+  users: "..."                 # optional
+  socks: "..."                 # optional
+
+tg_get:
+  api_id: 123456
+  api_hash: "..."
+  session_string: "..."
+  channels: "channel1,channel2"   # comma-separated or a list
+  socks: "..."                 # optional
+  llm_key:                     # one value, or one per endpoint
+    - "..."
+  endpoints:
+    - "https://..."
+  models:                      # one value, or one per endpoint
+    - "..."
+  llm_prompt: |
+    ...
+```
+
+`user` and `home` are ignored because the host user is derived from the service directory name.
+
+### traefik secrets
 
 ```yaml
 common:
   cert_domain: example.com
   cloudflare_ips:
     - ...
+  allowed_source_ranges:       # optional; IP ranges allowed past the access-control middleware
+    - 10.0.0.0/8
 
 instances:
-  server1:
+  instance1:
     host: server1
-    domain: metrics1.example.com
-  server2:
-    host: server2
-    domain: metrics2.example.com
+    domain: example.com
+```
+
+### metrics secrets
+
+```yaml
+instances:
+  instance1:
+    host: server1
+    domain: metrics.example.com
+    behind_cf: true            # default
 ```
 
 ### system secrets
@@ -93,7 +135,8 @@ common:
   ssh_otp_users:
     - user_A
   journal_max_use: 200M
-  network_stack: dual
+  network_stack: dual          # dual enables link-local IPv6; any other value disables it
+  network_dhcp: true           # default: DHCPv4
 
 instances:
   instance1:
@@ -101,7 +144,10 @@ instances:
     network_stack: dual
   instance2:
     host: server2
-    network_stack: dual
+    network_dhcp: false        # static addressing below
+    networkd_ip: "203.0.113.10/24"
+    networkd_destination: "203.0.113.1"
+    networkd_gateway: "203.0.113.1"
 ```
 
 ### firewall secrets
@@ -123,8 +169,8 @@ instances:
     wireguard: true
     wg_endpoint: true
     web: true
-    turn: true
     livekit: true
+    mirotalk: true
     i2pd: true
   instance2:
     host: server2
@@ -133,7 +179,6 @@ instances:
     wireguard: true
     wg_endpoint: true
     web: true
-    turn: true
     livekit: true
     i2pd: true
 ```
@@ -250,6 +295,24 @@ instances:
         allowed_ips: ["...::5/128"]
 ```
 
+### i2p secrets
+
+```yaml
+common:
+  port: "..."
+  bandwidth: "..."
+  cpu_count: "..."
+  cpu_quota: "..."
+
+instances:
+  instance1:
+    host: server1
+  instance2:
+    host: server2
+    bandwidth: "..."           # per-instance override
+    cpu_quota: "..."
+```
+
 ### router secrets
 
 ```yaml
@@ -276,6 +339,20 @@ shared:
     guest:
       ssid: "guest"
       key: "..."
+      mobility_domain: "4f12"
+  nftables:
+    tproxy_port_v4: "..."
+    tproxy_port_v6: "..."
+    table_name_v4: "..."
+    table_name_v6: "..."
+    divert_table_name_v4: "..."
+    divert_table_name_v6: "..."
+    bypass_ipv4: [...]
+    bypass_ipv6: [...]
+  ip_rules:
+    fwmark: "..."
+    table_v4: "..."
+    table_v6: "..."
   sing_box:
     binary: "/root/sing-box"
     config_dir: "/etc/sing-box"
@@ -291,7 +368,12 @@ routers:
     network:
       wan_mac: "..."
       lan_ipaddr: "192.168.x.1"
-      ...
+      lan_netmask: "255.255.255.0"
+      ula_prefix: "..."
+      guest_ipaddr: "192.168.y.1"
+      guest_netmask: "255.255.255.0"
+      lan_ports: [...]
+      static_routes: [...]
     nftables:
       local_v6: [...]
     dhcp:
@@ -308,13 +390,37 @@ sing-box uses two instance groups in one secrets file,  proxy nodes and relay no
 
 ```yaml
 common:
+  domain: "example.com"           # base domain for generated server certs
   basename: my-container          # container/pod name, systemd unit name
   volume_path: /opt/podman/my-container
   image: ghcr.io/sagernet/sing-box:latest
+  client_rules:                   # optional extra routing rules for the client config
+    - ip_cidr: ["10.0.0.0/8"]
+      outbound: "direct"
+
+keys:                             # inbound key material, shared by all instances
+  vless: "..."
+  grpc: "..."
+  ws: "..."
+  http_upgrade: "..."
+
+warp:                             # optional Cloudflare WARP outbound
+  address: "..."
+  public_key: "..."
+  instance1:
+    private_key: "..."
+    ipv4: "..."
+    ipv6: "..."
+  instance2:
+    private_key: "..."
+    ipv4: "..."
+    ipv6: "..."
 
 instances:                        # deployed via deploy.py
   instance1:
     host: server1
+    address: "..."
+    domain: "proxy1.example.com"   # optional, per-instance
     reality:
       server_name: "proxy-sni.com"
     wlb: true                     # whitelist-bypass bot on this proxy (optional, see below)
@@ -326,16 +432,39 @@ instances:                        # deployed via deploy.py
 
 relay_instances:                  # deployed via deploy-relay.py
   relay-eu:
+    name: relay-eu
     host: server3
     address: "..."
+    domain: "relay1.example.com"   # optional, per-instance
     reality:
       server_name: "relay-sni.com"
     image: ghcr.io/sagernet/sing-box:latest-testing    # per-instance override
     password: "..."               # relay→proxy authentication
+    uuid: "..."
     short_id: "..."
     wlb: true                     # whitelist-bypass bot on this relay (optional, see below)
 
-wlb:                              # shared whitelist-bypass config (top level)
+public_key: "..."                 # server public key shared by proxy/relay inbounds
+reality:                          # default reality settings, overridden per instance
+  server_name: "proxy-sni.com"
+
+srs:                              # rule-set sources
+  user: [...]
+  router:
+    link: "https://..."
+  server:
+    link: "https://..."
+
+router:                           # OpenWrt router client settings
+  log_path: "/var/log/sing-box.log"
+  cache_path: "/var/lib/sing-box/cache.db"
+  cache_id: "..."
+  tproxy:
+    ipv4_port: "..."
+    ipv6_port: "..."
+  routing_mark: "..."
+
+wlb:                              # shared whitelist-bypass config
   image: ghcr.io/kulikov0/whitelist-bypass-bot:latest
   vk_token: "..."
   vk_group_id: "..."
@@ -354,6 +483,8 @@ wlb:                              # shared whitelist-bypass config (top level)
 users:                            # same credentials for both relay and proxy inbounds
   - name: alice
     uuid: "..."
+    flow: "..."                   # optional VLESS flow
+    custom_rules: [...]           # optional
     password: "..."
     short_id: "..."
     token: "..."
