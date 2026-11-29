@@ -1,0 +1,27 @@
+if status is-interactive
+
+    # Commands to run in interactive sessions can go here
+    function runas --description "Run command as user via machinectl env"
+        if test (count $argv) -lt 2
+            echo "Usage: runas <user> <command> [args...]" >&2
+            return 1
+        end
+
+        set -l user $argv[1]
+        set -l cmd  $argv[2..-1]
+
+        command machinectl shell "$user@.host" /usr/bin/env $cmd
+    end
+
+    function runsh --description "Open shell or run command as user via machinectl"
+        if test (count $argv) -lt 1
+            echo "Usage: runsh <user> [command [args...]]" >&2
+            return 1
+        end
+
+        set -l user $argv[1]
+        set -l cmd  $argv[2..-1]
+
+        command machinectl shell "$user@" $cmd
+    end
+end
