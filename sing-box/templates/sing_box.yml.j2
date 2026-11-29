@@ -1,0 +1,14 @@
+{% from 'traefik.j2' import tcp_router, tcp_service with context %}
+{% set name = 'sing-box-' ~ instance_name %}
+{% set routes = [
+  {'name': name, 'host': current_instance.reality.server_name, 'service': name, 'port': sing_box_port},
+] %}
+tcp:
+  routers:
+{% for r in routes %}
+{{ tcp_router(r) | indent(4, true) | trim('\n') }}
+{% endfor %}
+  services:
+{% for r in routes %}
+{{ tcp_service(r) | indent(4, true) | trim('\n') }}
+{% endfor %}

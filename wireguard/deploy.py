@@ -11,7 +11,7 @@ deployer = ServiceDeployer({
     'secrets_file': BASE / 'secrets' / 'secrets.enc.yaml',
     'multi_instance': True,
     'files': [
-        ('wg0.conf.j2', '/etc/wireguard/wg0.conf', {'owner': 'root:root', 'mode': '600'}),
+        ('wg0.conf.j2', '/etc/wireguard/wg0.conf', {'owner': 'root:root', 'mode': '0600'}),
     ],
     'setup_dirs': ['/etc/wireguard'],
     'restart_cmd': 'systemctl restart wg-quick@wg0',

@@ -1,0 +1,21 @@
+[Unit]
+Description=Matrix OpenID discovery hairpin proxy
+
+[Container]
+Image=docker.io/alpine/socat:1.8.1.3
+ContainerName=matrix-hairpin-proxy
+Pod=element-call.pod
+# lk-jwt uses HTTPS on :443 both for homeserver .well-known/OpenID discovery
+# and for LiveKit's Twirp HTTP API under /livekit/sfu. Rootful Traefik published
+# host :443; rootless Traefik publishes :8443, and the host's :443 is only an
+# external-ingress forward that a pasta-originated connection does not reliably
+# traverse. The pod resolves its public hostnames to loopback and this proxy
+# forwards :443 to rootless Traefik on host loopback :8443. No host port is
+# published.
+Exec=TCP-LISTEN:443,bind=127.0.0.1,fork,reuseaddr TCP:{{ map_host_loopback }}:8443
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

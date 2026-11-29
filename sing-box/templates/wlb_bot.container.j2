@@ -8,6 +8,7 @@ After={{ basename }}.container
 Image={{ wlb.image }}
 ContainerName={{ basename }}-wlb
 Pod={{ basename }}.pod
+User=0
 Environment=VK_TOKEN={{ wlb.VK_TOKEN }}
 Environment=VK_GROUP_ID={{ wlb.VK_GROUP_ID }}
 Environment=TM_COOKIES=/data/cookies-yandex.json
@@ -21,11 +22,11 @@ Environment=VK_USER_IDS={{ wlb.VK_USER_IDS }}
 {% endif %}
 Volume={{ volume_path }}/cookies/cookies-yandex.json:/data/cookies-yandex.json:ro
 Volume={{ volume_path }}/cookies/cookies-vk.json:/data/cookies-vk.json:ro
-Volume={{ volume_path }}/wlb-sessions:/data/sessions:U
+Volume={{ wlb_sessions_path }}:/data/sessions:U
 AutoUpdate=registry
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

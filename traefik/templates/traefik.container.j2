@@ -4,19 +4,19 @@ Description=Traefik container
 [Container]
 Image=docker.io/traefik:v3.7
 ContainerName=traefik
-PublishPort=80:80
-PublishPort=443:443
-PublishPort=443:443/udp
+User=0
+Network={{ pasta_network }}
+PublishPort=8080:80
+PublishPort=8443:443
+PublishPort=8443:443/udp
 PublishPort=127.0.0.1:8180:8080
-Volume=/run/podman/podman.sock:/var/run/docker.sock:z
-Volume=/opt/podman/traefik/settings:/etc/traefik
-Volume=/opt/podman/traefik/logs:/etc/traefik/logs
-Volume=/etc/ssl/certs:/etc/ssl/certs:ro
-Volume=/etc/ssl/private:/etc/ssl/private:ro
+Volume={{ log_dir }}:/logs
+Volume=/etc/traefik:/etc/traefik:ro
+Volume=/opt/podman/tls:/etc/ssl/tls:ro
 Volume=/etc/localtime:/etc/localtime:ro
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

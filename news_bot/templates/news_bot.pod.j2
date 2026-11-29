@@ -1,3 +1,9 @@
 [Pod]
 PodName=news_bot-pod
 UserNS=keep-id:uid=10001,gid=10001
+StopTimeout=60
+ExitPolicy=continue
+
+[Service]
+TimeoutStopSec=90
+Restart=no

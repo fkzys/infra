@@ -4,7 +4,7 @@ After=network.target 1-news_bot.service
 Wants=1-news_bot.service
 
 [Container]
-Image=ghcr.io/fkzys/news_bot:{{ version }}
+Image={{ image | default('ghcr.io/fkzys/news_bot:latest', true) }}
 ContainerName=telegram_get_%i
 Pod=news_bot.pod
 EnvironmentFile={{ config_dir }}/telegram_get.conf

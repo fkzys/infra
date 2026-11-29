@@ -1,13 +1,13 @@
 [Unit]
 Description=OpenCloud container
-After=network-online.target
-Wants=network-online.target
+After=network-online.target opencloud-hairpin-proxy.service
+Wants=network-online.target opencloud-hairpin-proxy.service
 
 [Container]
-Image={{ opencloud.image | default('opencloudeu/opencloud-rolling:latest') }}
+Image={{ opencloud.image | default('opencloudeu/opencloud-rolling:latest', true) }}
 ContainerName=opencloud
 Pod=opencloud.pod
-User=1000:1000
+User={{ opencloud_uid }}:{{ opencloud_gid }}
 Entrypoint=/bin/sh
 Exec=-c "opencloud init || true; opencloud server"
 Environment=OC_URL=https://{{ opencloud.domain }}
@@ -29,23 +29,11 @@ Environment="WEB_OIDC_SCOPE=openid profile email offline_access"
 {% if opencloud.collabora_domain is defined and opencloud.collabora_domain %}Environment=OC_COLLABORA_DOMAIN={{ opencloud.collabora_domain }}
 {% endif %}
 Volume=/etc/localtime:/etc/localtime:ro
-Volume=/opt/podman/opencloud/config:/etc/opencloud
-Volume=/opt/podman/opencloud/data:/var/lib/opencloud
-
-Label=traefik.enable=true
-Label=traefik.http.routers.http-opencloud.entryPoints=http
-Label=traefik.http.routers.http-opencloud.rule=Host(`{{ opencloud.domain }}`)
-Label=traefik.http.routers.http-opencloud.middlewares=https_redirect@file
-Label=traefik.http.routers.https-opencloud.entryPoints=https
-Label=traefik.http.routers.https-opencloud.rule=Host(`{{ opencloud.domain }}`)
-Label=traefik.http.routers.https-opencloud.middlewares=secure-header@file
-Label=traefik.http.routers.https-opencloud.service=opencloud
-Label=traefik.http.routers.https-opencloud.tls=true
-Label=traefik.http.routers.https-opencloud.tls.domains[0].main={{ opencloud.domain }}
-Label=traefik.http.services.opencloud.loadbalancer.server.port=9200
+Volume={{ opencloud_config }}:/etc/opencloud
+Volume={{ opencloud_data }}:/var/lib/opencloud
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

@@ -1,0 +1,45 @@
+{% macro router(r) %}
+{% if r.http | default(true) %}
+http-{{ r.name }}:
+  entryPoints:
+    - http
+  rule: Host(`{{ r.host }}`){{ ' && PathPrefix(`' ~ r.path_prefix ~ '`)' if r.path_prefix else '' }}
+  middlewares:
+    - https_redirect@file
+  service: {{ r.service }}
+{% endif %}
+https-{{ r.name }}:
+  entryPoints:
+    - https
+  rule: Host(`{{ r.host }}`){{ ' && PathPrefix(`' ~ r.path_prefix ~ '`)' if r.path_prefix else '' }}
+  middlewares:
+{% for mw in r.middlewares | default(['secure-header@file']) %}
+    - {{ mw }}
+{% endfor %}
+  service: {{ r.service }}
+  tls: {}
+{% endmacro %}
+
+{% macro service(r) %}
+{{ r.service }}:
+  loadBalancer:
+    servers:
+      - url: http://{{ map_host_loopback }}:{{ r.port }}
+{% endmacro %}
+
+{% macro tcp_router(r) %}
+{{ r.name }}:
+  entryPoints:
+    - https
+  rule: HostSNI(`{{ r.host }}`)
+  service: {{ r.service }}
+  tls:
+    passthrough: true
+{% endmacro %}
+
+{% macro tcp_service(r) %}
+{{ r.service }}:
+  loadBalancer:
+    servers:
+      - address: "{{ map_host_loopback }}:{{ r.port }}"
+{% endmacro %}

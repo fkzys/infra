@@ -9,6 +9,7 @@ from lib.remote import ssh_run, ssh_read_file, rsync_file, RemoteError
 from lib.jinja import create_jinja_env
 
 HOSTS_FILE = Path(__file__).resolve().parent.parent / 'secrets' / 'hosts.enc.yaml'
+TRAEFIK_DYNAMIC = '/etc/traefik/dynamic'
 
 
 def load_hosts() -> dict:
@@ -94,16 +95,22 @@ class ServiceDeployer:
         return tpl, remote_path, opts
 
     def _parse_dir_entry(self, entry, secrets, instance_name=None):
-        if isinstance(entry, (list, tuple)):
-            d = entry[0]
-            opts = entry[1] if len(entry) >= 2 else {}
-            if callable(d):
-                d = d(secrets, instance_name)
-            return d, opts
-        if callable(entry):
-            d = entry(secrets, instance_name)
-            return d, {}
-        return entry, {}
+        if isinstance(entry, tuple):
+            d, opts = entry[0], entry[1] if len(entry) > 1 else {}
+        else:
+            d, opts = entry, {}
+        if callable(d):
+            d = d(secrets, instance_name)
+        return d, opts
+
+    def _flatten_dirs(self, entries, secrets, instance_name=None):
+        items = []
+        for entry in entries:
+            if isinstance(entry, list):
+                items.extend(self._flatten_dirs(entry, secrets, instance_name))
+            else:
+                items.append(self._parse_dir_entry(entry, secrets, instance_name))
+        return items
 
     def render(self, secrets, env, instance_name=None):
         ctx = self._build_context(secrets, instance_name)
@@ -167,15 +174,7 @@ class ServiceDeployer:
         setup_dirs = self.setup_dirs(secrets, instance_name) if callable(self.setup_dirs) else self.setup_dirs
 
         if setup_dirs:
-            items = []
-            for entry in setup_dirs:
-                d, dopts = self._parse_dir_entry(entry, secrets, instance_name)
-                if isinstance(d, (list, tuple)):
-                    for dd in d:
-                        ddp, ddopts = self._parse_dir_entry(dd, secrets, instance_name)
-                        items.append((ddp, ddopts))
-                else:
-                    items.append((d, dopts))
+            items = self._flatten_dirs(setup_dirs, secrets, instance_name)
             if items:
                 ssh_run(target, f"mkdir -p {' '.join([p for p, _ in items])}", port)
                 for dp, dopts in items:

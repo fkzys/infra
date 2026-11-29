@@ -1,0 +1,15 @@
+{% from 'traefik.j2' import router, service with context %}
+{% set middlewares = ['secure-header@file', 'blacklist@file'] if instance.behind_cf | default(true) else ['secure-header@file', 'blacklist-direct@file'] %}
+{% set name = 'metrics-' ~ instance_name %}
+{% set routes = [
+  {'name': name, 'host': instance.domain, 'service': name, 'port': grafana_port, 'middlewares': middlewares},
+] %}
+http:
+  routers:
+{% for r in routes %}
+{{ router(r) | indent(4, true) | trim('\n') }}
+{% endfor %}
+  services:
+{% for r in routes %}
+{{ service(r) | indent(4, true) | trim('\n') }}
+{% endfor %}

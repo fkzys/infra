@@ -1,5 +1,7 @@
 [Unit]
 Description=LiveKit JWT auth service
+Wants=matrix-hairpin-proxy.service
+After=matrix-hairpin-proxy.service
 
 [Container]
 Image=ghcr.io/element-hq/lk-jwt-service:0.9.0
@@ -15,17 +17,9 @@ Environment=LIVEKIT_AS_REGISTRATION_FILE=/etc/lk-jwt-registration.yaml
 Environment=LIVEKIT_HS_SERVER_NAME={{ synapse.server_name }}
 Volume=/opt/podman/element-call/config/lk-jwt-registration.yaml:/etc/lk-jwt-registration.yaml:ro,Z
 Volume=/etc/localtime:/etc/localtime:ro
-Label=traefik.enable=true
-Label=traefik.http.routers.lk-jwt.entryPoints=https
-Label=traefik.http.routers.lk-jwt.rule=Host(`{{ livekit.rtc_domain }}`)&&PathPrefix(`/livekit/jwt`)
-Label=traefik.http.routers.lk-jwt.tls=true
-Label=traefik.http.routers.lk-jwt.tls.domains[0].main={{ livekit.rtc_domain }}
-Label=traefik.http.routers.lk-jwt.middlewares=lk-jwt-strip,secure-header@file
-Label=traefik.http.services.lk-jwt.loadbalancer.server.port=8080
-Label=traefik.http.middlewares.lk-jwt-strip.stripPrefix.prefixes=/livekit/jwt
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

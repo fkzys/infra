@@ -60,6 +60,17 @@ class TestJinja:
         result = env.get_template("t.j2").render(db={"host": "localhost", "port": 5432})
         assert result == "localhost:5432"
 
+    def test_shared_templates_are_importable(self, tmp_path):
+        (tmp_path / "t.j2").write_text(
+            "{% from 'traefik.j2' import service with context %}"
+            "{{ service({'service': 'x', 'port': 80}) }}"
+        )
+        from lib.jinja import create_jinja_env
+        env = create_jinja_env(tmp_path)
+        result = env.get_template("t.j2").render(map_host_loopback="1.2.3.4")
+        assert "x:" in result
+        assert "http://1.2.3.4:80" in result
+
 
 # ═══════════════════════════════════════════════════
 # lib/sops.py
@@ -623,6 +634,29 @@ class TestServiceDeployer:
         )
         assert rp == "/opt/myapp/conf"
 
+    # ── _parse_dir_entry / _flatten_dirs ──
+
+    def test_parse_dir_entry_tuple(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        assert d._parse_dir_entry(("/opt/a", {"mode": "0700"}), {}) == (
+            "/opt/a", {"mode": "0700"}
+        )
+
+    def test_parse_dir_entry_callable(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        path, opts = d._parse_dir_entry(
+            (lambda s, i: f"/opt/{i}", {"mode": "0700"}), {}, "i1"
+        )
+        assert path == "/opt/i1"
+        assert opts == {"mode": "0700"}
+
+    def test_flatten_dirs_nested(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        items = d._flatten_dirs(
+            ["/opt/a", [("/opt/b", {"mode": "0700"})]], {}
+        )
+        assert items == [("/opt/a", {}), ("/opt/b", {"mode": "0700"})]
+
     # ── _build_context ──
 
     def test_context_single_instance(self, tmp_path):
@@ -883,17 +917,16 @@ class TestServiceDeployer:
             tmp_path,
             files=[("t.j2", "/opt/conf")],
             multi_instance=True,
-            restart_cmd=lambda secrets, instance_name: f"podman pull {secrets['instances'][instance_name]['image']} && systemctl restart svc",
+            restart_cmd=lambda secrets, instance_name: f"systemctl restart {secrets['instances'][instance_name]['service']}",
         )
         from lib.jinja import create_jinja_env
         hosts = {"srv1": {"address": "s.example.com"}}
         secrets = {
-            "instances": {"i1": {"host": "srv1", "image": "ghcr.io/app:latest"}},
+            "instances": {"i1": {"host": "srv1", "service": "app"}},
         }
         d.deploy(hosts, secrets, create_jinja_env(tmp_path), instance_name="i1")
-        restart_calls = [c for c in mock_ssh.call_args_list if "podman pull" in str(c)]
+        restart_calls = [c for c in mock_ssh.call_args_list if "restart app" in str(c)]
         assert len(restart_calls) == 1
-        assert "ghcr.io/app:latest" in str(restart_calls[0])
 
     # ── callable files/setup_dirs ──
 

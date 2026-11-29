@@ -1,6 +1,12 @@
 from dataclasses import dataclass
 import shlex
 
+# Pasta maps this host loopback address into the rootless network namespace.
+# A fixed address avoids depending on the host's default route (--map-gw).
+MAP_HOST_LOOPBACK = '169.254.1.3'
+
+TLS_DIR = '/opt/podman/tls'
+
 
 @dataclass(frozen=True)
 class RootlessLayout:
@@ -8,14 +14,21 @@ class RootlessLayout:
     home: str
 
     @classmethod
-    def from_secrets(cls, secrets, default_user='news-bot'):
-        user = secrets.get('user') or default_user
-        home = secrets.get('home') or f'/home/{user}'
-        return cls(user=user, home=home)
+    def for_service(cls, service: str) -> 'RootlessLayout':
+        """Use the service directory name as the host user."""
+        return cls(user=service, home=f'/home/{service}')
 
     @property
     def owner(self) -> str:
         return f'{self.user}:{self.user}'
+
+    @property
+    def root_owner(self) -> str:
+        return f'root:{self.user}'
+
+    @property
+    def pasta_network(self) -> str:
+        return f'pasta:--map-host-loopback,{MAP_HOST_LOOPBACK}'
 
     @property
     def data_dir(self) -> str:
@@ -37,14 +50,6 @@ class RootlessLayout:
     def user_unit_dir(self) -> str:
         return f'{self.home}/.config/systemd/user'
 
-    @property
-    def storage_conf(self) -> str:
-        return f'{self.home}/.config/containers/storage.conf'
-
-    @property
-    def storage_conf_dir(self) -> str:
-        return f'{self.home}/.config/containers/storage.conf.d'
-
     def quadlet(self, name: str) -> str:
         return f'{self.quadlet_dir}/{name}'
 
@@ -62,27 +67,27 @@ class RootlessLayout:
             'user': self.user,
             'home': self.home,
             'owner': self.owner,
+            'map_host_loopback': MAP_HOST_LOOPBACK,
+            'pasta_network': self.pasta_network,
             'data_dir': self.data_dir,
             'config_dir': self.config_dir,
             'state_dir': self.state_dir,
             'quadlet_dir': self.quadlet_dir,
             'user_unit_dir': self.user_unit_dir,
-            'storage_conf': self.storage_conf,
-            'storage_conf_dir': self.storage_conf_dir,
         }
 
     def opts(self, mode: str) -> dict:
         return {'owner': self.owner, 'mode': mode}
 
-    def dirs(self) -> list:
-        own = {'owner': self.owner, 'mode': '755'}
+    def dirs(self, *, data_mode: str = '0700', config_mode: str = '0700',
+             state_mode: str = '0700') -> list:
+        own = {'owner': self.owner, 'mode': '0755'}
         return [
-            (self.data_dir, {'owner': self.owner, 'mode': '700'}),
-            (self.config_dir, {'owner': self.owner, 'mode': '700'}),
-            (self.state_dir, {'owner': self.owner, 'mode': '700'}),
+            (self.data_dir, {'owner': self.owner, 'mode': data_mode}),
+            (self.config_dir, {'owner': self.owner, 'mode': config_mode}),
+            (self.state_dir, {'owner': self.owner, 'mode': state_mode}),
             (f'{self.home}/.config', own),
             (f'{self.home}/.config/containers', own),
-            (self.storage_conf_dir, own),
             (f'{self.home}/.config/systemd', own),
             (f'{self.home}/.local', own),
             (self.quadlet_dir, own),
@@ -91,13 +96,44 @@ class RootlessLayout:
 
     def runuser(self, cmd: str) -> str:
         u = shlex.quote(self.user)
+        home = shlex.quote(self.home)
         return (
-            f'runuser -u {u} -- env HOME={shlex.quote(self.home)} '
+            f'cd {home} && runuser -u {u} -- env HOME={home} '
+            f'XDG_CONFIG_HOME={shlex.quote(f"{self.home}/.config")} '
+            f'XDG_DATA_HOME={shlex.quote(f"{self.home}/.local/share")} '
+            f'XDG_CACHE_HOME={shlex.quote(f"{self.home}/.cache")} '
             f'XDG_RUNTIME_DIR=/run/user/$(id -u {u}) {cmd}'
         )
 
-    def prepare_cmd(self, subuid_size: int = 65536) -> str:
-        return self._ensure_user_cmd(subuid_size) + self._ensure_data_cmd()
+    def cert_access_cmd(self, tls_dir: str = TLS_DIR,
+                        group: str = 'traefik') -> str:
+        """Give this rootless user and the shared Traefik group read access."""
+        path = shlex.quote(tls_dir)
+        owner = shlex.quote(f'{self.user}:{group}')
+        return (
+            f'if [ -d {path} ]; then '
+            f'chown {owner} {path}; '
+            f'chown {owner} {path}/*.crt {path}/*.key 2>/dev/null || true; '
+            f'chmod 750 {path}; '
+            f'chmod 640 {path}/*.crt {path}/*.key 2>/dev/null || true; '
+            'fi'
+        )
+
+    def restart_units(self, units: str, *, daemon_reload: bool = True) -> str:
+        """Reload Quadlet, clear failed state, and restart the given user units."""
+        reset = self.runuser(f'systemctl --user reset-failed {units} 2>/dev/null')
+        parts = []
+        if daemon_reload:
+            parts.append(self.runuser('systemctl --user daemon-reload'))
+        parts.append(f'{{ {reset} || true; }}')
+        parts.append(self.runuser(f'systemctl --user restart {units}'))
+        return ' && '.join(parts)
+
+    def prepare_cmd(self, subuid_size: int = 65536, ensure_data: bool = True) -> str:
+        cmd = self._ensure_user_cmd(subuid_size)
+        if ensure_data:
+            cmd += self._ensure_data_cmd()
+        return cmd
 
     def _ensure_user_cmd(self, subuid_size: int) -> str:
         u = shlex.quote(self.user)

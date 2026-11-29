@@ -23,9 +23,6 @@ providers:
   file:
     directory: /etc/traefik/dynamic
     watch: true
-  docker:
-    exposedByDefault: false
-    endpoint: "unix:///var/run/docker.sock"
 
 api:
   dashboard: true
@@ -33,4 +30,4 @@ api:
 
 log:
   level: WARN
-  filePath: /etc/traefik/logs/main.log
+  filePath: /logs/main.log

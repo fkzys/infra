@@ -7,11 +7,11 @@ ContainerName=prometheus
 Pod=metrics.pod
 AutoUpdate=registry
 Volume=/opt/podman/metrics/prometheus/:/etc/prometheus/
-Volume=prometheus_data:/prometheus
+Volume=prometheus_data:/prometheus:U
 Exec=--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --log.level=warn
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

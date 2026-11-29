@@ -4,7 +4,6 @@ Description=node-exporter container
 [Container]
 Image=quay.io/prometheus/node-exporter:latest
 ContainerName=node-exporter
-Pod=metrics.pod
 Network=host
 AutoUpdate=registry
 Volume=/proc:/host/proc:ro

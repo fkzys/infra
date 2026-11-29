@@ -1,0 +1,25 @@
+{% from 'traefik.j2' import router, service with context %}
+{% set routes = [
+  {'name': 'livekit-sfu', 'host': livekit.rtc_domain, 'service': 'livekit-sfu', 'port': livekit_port,
+   'http': false, 'path_prefix': '/livekit/sfu', 'middlewares': ['livekit-sfu-strip', 'secure-header@file']},
+  {'name': 'lk-jwt', 'host': livekit.rtc_domain, 'service': 'lk-jwt', 'port': lk_jwt_port,
+   'http': false, 'path_prefix': '/livekit/jwt', 'middlewares': ['lk-jwt-strip', 'secure-header@file']},
+] %}
+http:
+  middlewares:
+    livekit-sfu-strip:
+      stripPrefix:
+        prefixes:
+          - /livekit/sfu
+    lk-jwt-strip:
+      stripPrefix:
+        prefixes:
+          - /livekit/jwt
+  routers:
+{% for r in routes %}
+{{ router(r) | indent(4, true) | trim('\n') }}
+{% endfor %}
+  services:
+{% for r in routes %}
+{{ service(r) | indent(4, true) | trim('\n') }}
+{% endfor %}

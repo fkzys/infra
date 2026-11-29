@@ -1,0 +1,14 @@
+{% from 'traefik.j2' import router, service with context %}
+{% set routes = [
+  {'name': 'element-web', 'host': element.element_domain, 'service': 'element-web', 'port': element_port},
+  {'name': 'synapse-admin', 'host': element.admin_domain, 'service': 'synapse-admin', 'port': admin_port},
+] %}
+http:
+  routers:
+{% for r in routes %}
+{{ router(r) | indent(4, true) | trim('\n') }}
+{% endfor %}
+  services:
+{% for r in routes %}
+{{ service(r) | indent(4, true) | trim('\n') }}
+{% endfor %}

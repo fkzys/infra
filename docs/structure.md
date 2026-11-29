@@ -44,6 +44,14 @@ synapse:
   postgres_password: "..."
 ```
 
+### news_bot secrets
+
+`news_bot` keeps its own secrets file with `bot` and `tg_get` blocks; the exact keys are
+defined by `news_bot/deploy.py`. The optional `image` key overrides the image pinned in
+the container templates. `bot.language` selects the bot's own message language (`en` or
+`ru`, default `en`). `user` and `home` are ignored because the host user is derived
+from the service directory name.
+
 ### synapse lk-jwt AS secrets
 
 `synapse/secrets/secrets.enc.yaml` additionally contains only the AS token pair:
@@ -164,7 +172,8 @@ backup:
       secret_key: "..."
 ```
 
-Snapshots are tagged `opencloud`, `synapse` and `radicale`.\
+OpenCloud and Radicale share one snapshot, tagged `opencloud` and `radicale`;\
+Synapse has its own snapshot, tagged `synapse`.\
 `prune.sh` keeps 7 daily, 4 weekly and 6 monthly snapshots per repository.
 
 ### mirotalk secrets
@@ -367,13 +376,14 @@ cloudflare:                       # optional backend, kept for rollback
 
 ## What gets deployed where
 
-Quadlet units go to `/etc/containers/systemd/` on remote.
+Rootless services get Quadlet units in `/home/<user>/.config/containers/systemd/`; units that are still rootful/native stay in `/etc/containers/systemd/`. The host user is the service directory name as-is (e.g. `news_bot` runs as `news_bot`).
 
-Service configs go to `/opt/podman/<service>/` and are mounted into containers via Quadlet `Volume=`.
+Read-only service configs go to `/opt/podman/<service>/` and are mounted into containers via Quadlet `Volume=`.\
+Writable service data goes to `/home/<user>/podman/` next to the user's Quadlet units.
 
 Secrets (signing keys, API tokens) are written via SSH with `chmod 600`.
 
-Certificates go to `/etc/ssl/certs/` and `/etc/ssl/private/`, mounted read-only into containers that need them, read directly by native services.
+Certificates live in `/opt/podman/tls/` on the host. Traefik mounts that directory read-only at `/etc/ssl/tls/`; native services read the host path directly.
 
 Native service configs:
 - system -> `/etc/ssh/sshd_config`, `/etc/sysctl.d/`, `/etc/systemd/network/`, `/etc/systemd/journald.conf`, systemd timers
@@ -419,9 +429,9 @@ Router configs (via KV):
 ├── wireguard.xml
 └── trusted.xml
 
-/etc/ssl/
-├── certs/example.com.crt
-└── private/example.com.key
+/opt/podman/tls/
+├── example.com.crt
+└── example.com.key
 
 /etc/wireguard/
 └── wg0.conf
@@ -438,19 +448,6 @@ Router configs (via KV):
 │   ├── settings/dynamic/dynamic1.yml
 │   ├── settings/dynamic/dynamic_tls.yml
 │   └── logs/
-├── synapse/
-│   ├── data/homeserver.yaml
-│   ├── data/lk-jwt-registration.yaml
-│   ├── data/*.signing.key
-│   ├── data/*.log.config
-│   ├── data/media_store/
-│   └── db/
-├── opencloud/
-│   ├── config/proxy.yaml
-│   └── data/
-├── radicale/
-│   ├── config/config
-│   └── data/
 ├── element_synapse_admin/
 │   ├── element_config.json
 │   └── synapse_config.json
@@ -460,8 +457,6 @@ Router configs (via KV):
 │       └── lk-jwt-registration.yaml
 ├── metrics/
 │   └── prometheus/prometheus.yml
-├── mirotalk/
-│   └── mirotalk.env
 └── sing-box/
     └── sing-box_settings/
         ├── main.json
@@ -469,6 +464,45 @@ Router configs (via KV):
         ├── ruleset.json
         └── warp.json
 ```
+
+## Rootless home layout
+
+```text
+/home/synapse/
+├── .config/containers/systemd/     # synapse.pod, 1-postgresql.container, 2-synapse.container
+└── podman/
+    ├── data/homeserver.yaml
+    ├── data/lk-jwt-registration.yaml
+    ├── data/*.signing.key
+    ├── data/*.log.config
+    ├── data/media_store/
+    └── db/
+
+/home/element/
+└── .config/containers/systemd/     # element-web.container, synapse-admin.container
+
+/home/element-call/
+└── .config/containers/systemd/     # element-call.pod, livekit, lk-jwt, matrix-hairpin-proxy
+
+/home/opencloud/
+├── .config/containers/systemd/     # opencloud.pod, opencloud, radicale, opencloud-hairpin-proxy
+└── podman/
+    ├── opencloud/{config,data}/
+    └── radicale/{config,data}/
+
+/home/mirotalk/
+├── .config/containers/systemd/     # mirotalk.container
+└── podman/config/mirotalk.env
+
+/home/news_bot/
+├── .config/containers/systemd/     # news_bot.pod, 1-news_bot.container, 2-telegram_get@.container
+├── .config/systemd/user/           # telegram_get-morning.timer, telegram_get-evening.timer
+└── podman/
+    ├── config/                     # news_bot.conf, telegram_get.conf, telegram_get.prompt
+    └── state/tokens.txt
+```
+
+Element/Element Call configs stay read-only under `/opt/podman/element_synapse_admin/` and `/opt/podman/element-call/config/`.
 
 ## Router layout
 

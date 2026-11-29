@@ -4,24 +4,15 @@ Description=element-web container
 [Container]
 Image=docker.io/vectorim/element-web
 ContainerName=element-web
+Network={{ pasta_network }}
+PublishPort=127.0.0.1:{{ element_port }}:8080
 Volume=/opt/podman/element_synapse_admin/element_config.json:/app/config.json:ro
 Volume=/etc/localtime:/etc/localtime:ro
 Environment=ELEMENT_WEB_PORT="8080"
 AutoUpdate=registry
-Label=traefik.enable=true
-Label=traefik.http.routers.http-element-web.entryPoints=http
-Label=traefik.http.routers.http-element-web.rule=Host(`{{ element.element_domain }}`)
-Label=traefik.http.routers.http-element-web.middlewares=https_redirect@file
-Label=traefik.http.routers.https-element-web.entryPoints=https
-Label=traefik.http.routers.https-element-web.rule=Host(`{{ element.element_domain }}`)
-Label=traefik.http.routers.https-element-web.middlewares=secure-header@file
-Label=traefik.http.routers.https-element-web.service=element-web
-Label=traefik.http.routers.https-element-web.tls=true
-Label=traefik.http.routers.https-element-web.tls.domains[0].main={{ element.element_domain }}
-Label=traefik.http.services.element-web.loadbalancer.server.port=8080
 
 [Service]
 Restart=always
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

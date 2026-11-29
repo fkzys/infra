@@ -8,62 +8,96 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib.rootless import RootlessLayout
 
 
-def layout(**overrides):
-    return RootlessLayout.from_secrets(
-        {'user': 'news-bot', 'home': '/home/news-bot', **overrides}
-    )
+def layout():
+    return RootlessLayout.for_service('news_bot')
 
 
 class TestLayout:
-    def test_defaults(self):
-        L = RootlessLayout.from_secrets({})
-        assert L.user == 'news-bot'
-        assert L.home == '/home/news-bot'
-
-    def test_overrides(self):
-        L = layout(user='news_bot', home='/var/lib/news_bot')
+    def test_user_from_service_dir(self):
+        L = RootlessLayout.for_service('news_bot')
         assert L.user == 'news_bot'
-        assert L.home == '/var/lib/news_bot'
+        assert L.home == '/home/news_bot'
+
+    def test_hyphenated_service(self):
+        L = RootlessLayout.for_service('element-call')
+        assert L.user == 'element-call'
+        assert L.home == '/home/element-call'
 
     def test_paths(self):
         L = layout()
-        assert L.owner == 'news-bot:news-bot'
-        assert L.data_dir == '/home/news-bot/podman'
-        assert L.config_dir == '/home/news-bot/podman/config'
-        assert L.state_dir == '/home/news-bot/podman/state'
-        assert L.quadlet_dir == '/home/news-bot/.config/containers/systemd'
-        assert L.user_unit_dir == '/home/news-bot/.config/systemd/user'
-        assert L.storage_conf_dir == '/home/news-bot/.config/containers/storage.conf.d'
+        assert L.owner == 'news_bot:news_bot'
+        assert L.root_owner == 'root:news_bot'
+        assert L.data_dir == '/home/news_bot/podman'
+        assert L.config_dir == '/home/news_bot/podman/config'
+        assert L.state_dir == '/home/news_bot/podman/state'
+        assert L.quadlet_dir == '/home/news_bot/.config/containers/systemd'
+        assert L.user_unit_dir == '/home/news_bot/.config/systemd/user'
 
     def test_named_paths(self):
         L = layout()
-        assert L.quadlet('x.pod') == '/home/news-bot/.config/containers/systemd/x.pod'
-        assert L.user_unit('t.timer') == '/home/news-bot/.config/systemd/user/t.timer'
-        assert L.config('c.conf') == '/home/news-bot/podman/config/c.conf'
-        assert L.state('s.json') == '/home/news-bot/podman/state/s.json'
+        assert L.quadlet('x.pod') == '/home/news_bot/.config/containers/systemd/x.pod'
+        assert L.user_unit('t.timer') == '/home/news_bot/.config/systemd/user/t.timer'
+        assert L.config('c.conf') == '/home/news_bot/podman/config/c.conf'
+        assert L.state('s.json') == '/home/news_bot/podman/state/s.json'
 
     def test_context_and_opts(self):
         L = layout()
         ctx = L.as_context()
-        assert ctx['owner'] == 'news-bot:news-bot'
+        assert ctx['owner'] == 'news_bot:news_bot'
         assert ctx['data_dir'] == L.data_dir
-        assert L.opts('600') == {'owner': 'news-bot:news-bot', 'mode': '600'}
+        assert ctx['map_host_loopback'] == '169.254.1.3'
+        assert ctx['pasta_network'] == 'pasta:--map-host-loopback,169.254.1.3'
+        assert 'storage_conf' not in ctx
+        assert 'storage_conf_dir' not in ctx
+        assert L.opts('0600') == {'owner': 'news_bot:news_bot', 'mode': '0600'}
+
+    def test_pasta_network(self):
+        assert layout().pasta_network == 'pasta:--map-host-loopback,169.254.1.3'
 
     def test_dirs(self):
         dirs = dict(layout().dirs())
-        assert dirs['/home/news-bot/podman'] == {'owner': 'news-bot:news-bot', 'mode': '700'}
-        assert dirs['/home/news-bot/podman/config']['mode'] == '700'
-        assert dirs['/home/news-bot/podman/state']['mode'] == '700'
-        assert dirs['/home/news-bot/.config/containers/systemd']['owner'] == 'news-bot:news-bot'
-        assert dirs['/home/news-bot/.config/containers/storage.conf.d']['owner'] == 'news-bot:news-bot'
-        assert dirs['/home/news-bot/.config/systemd/user']['owner'] == 'news-bot:news-bot'
+        assert dirs['/home/news_bot/podman'] == {'owner': 'news_bot:news_bot', 'mode': '0700'}
+        assert dirs['/home/news_bot/podman/config']['mode'] == '0700'
+        assert dirs['/home/news_bot/podman/state']['mode'] == '0700'
+        assert dirs['/home/news_bot/.config/containers/systemd']['owner'] == 'news_bot:news_bot'
+        assert dirs['/home/news_bot/.config/systemd/user']['owner'] == 'news_bot:news_bot'
+        assert '/home/news_bot/.config/containers/storage.conf.d' not in dirs
+
+    def test_dirs_config_mode(self):
+        dirs = dict(layout().dirs(config_mode='0711'))
+        assert dirs['/home/news_bot/podman/config']['mode'] == '0711'
 
     def test_runuser(self):
         cmd = layout().runuser('systemctl --user status')
         assert cmd == (
-            "runuser -u news-bot -- env HOME=/home/news-bot "
-            "XDG_RUNTIME_DIR=/run/user/$(id -u news-bot) systemctl --user status"
+            "cd /home/news_bot && runuser -u news_bot -- env HOME=/home/news_bot "
+            "XDG_CONFIG_HOME=/home/news_bot/.config "
+            "XDG_DATA_HOME=/home/news_bot/.local/share "
+            "XDG_CACHE_HOME=/home/news_bot/.cache "
+            "XDG_RUNTIME_DIR=/run/user/$(id -u news_bot) systemctl --user status"
         )
+
+    def test_restart_units(self):
+        cmd = layout().restart_units('a.service b.service')
+        assert 'daemon-reload' in cmd
+        assert 'reset-failed a.service b.service' in cmd
+        assert 'restart a.service b.service' in cmd
+        assert cmd.index('daemon-reload') < cmd.index('reset-failed')
+        assert cmd.index('reset-failed') < cmd.index('restart a.service')
+
+    def test_restart_units_without_daemon_reload(self):
+        cmd = layout().restart_units('a.service', daemon_reload=False)
+        assert 'daemon-reload' not in cmd
+        assert 'restart a.service' in cmd
+
+    def test_cert_access_cmd(self):
+        cmd = layout().cert_access_cmd()
+        assert 'chown news_bot:traefik /opt/podman/tls' in cmd
+        assert 'chown news_bot:traefik /opt/podman/tls/*.crt /opt/podman/tls/*.key' in cmd
+        assert 'chmod 750 /opt/podman/tls' in cmd
+        assert 'chmod 640 /opt/podman/tls/*.crt /opt/podman/tls/*.key' in cmd
+        assert cmd.startswith('if [ -d /opt/podman/tls ]; then ')
+        assert cmd.endswith('fi')
 
     def test_prepare_cmd_user(self):
         cmd = layout().prepare_cmd()
@@ -87,11 +121,13 @@ class TestLayout:
         cmd = layout().prepare_cmd()
         assert 'btrfs subvolume show "$data"' in cmd
         assert 'btrfs subvolume create "$data"' in cmd
-        assert 'data=/home/news-bot/podman' in cmd
+        assert 'data=/home/news_bot/podman' in cmd
         assert 'stat -f -c %T' in cmd
 
     def test_prepare_cmd_custom_subuid_size(self):
         assert '$((start+131071))' in layout().prepare_cmd(subuid_size=131072)
 
-    def test_storage_conf_path(self):
-        assert layout().storage_conf == '/home/news-bot/.config/containers/storage.conf'
+    def test_prepare_cmd_without_data_subvolume(self):
+        cmd = layout().prepare_cmd(ensure_data=False)
+        assert 'useradd -m -U' in cmd
+        assert 'btrfs subvolume' not in cmd

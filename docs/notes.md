@@ -2,7 +2,7 @@
 
 ## Single-instance vs multi-instance
 
-Services deployed to one server (synapse, opencloud, element, element-call, mirotalk, backup) have `host: server1` in their secrets.\
+Services deployed to one server (synapse, opencloud, element, element-call, mirotalk, news_bot, backup) have `host: server1` in their secrets.\
 Services deployed to multiple servers (traefik, metrics, wireguard, sing-box, system, firewall, i2p) have `instances:` with a `host:` reference per instance and support `--all`.\
 Router uses a different model: multiple routers defined under `routers:` in secrets with configs delivered via KV instead of SSH.
 
@@ -11,6 +11,10 @@ Router uses a different model: multiple routers defined under `routers:` in secr
 Most services run as Podman containers managed via Quadlet units.\
 **i2p**, **wireguard**, **system**, and **firewall** run as native systemd services.\
 **Router** configs are native OpenWrt UCI/nftables files.
+
+## Rootless host users
+
+Rootless services run under a host user named after the service directory, as-is (e.g. `news_bot` -> `news_bot`). The `RootlessLayout` helper in `lib/rootless.py` owns the home, Quadlet and config paths, so a deploy never needs a hardcoded username.
 
 ## Traefik middleware notes
 
@@ -28,9 +32,11 @@ Some services use a Quadlet Pod: synapse + postgresql, opencloud + radicale, ele
 
 ## OpenCloud
 
-`opencloud` runs OpenCloud and Radicale in one pod. Only OpenCloud is published\
-through Traefik (port 9200); its proxy config\
-(`/opt/podman/opencloud/config/proxy.yaml`) forwards `/caldav/`, `/carddav/`, `/.well-known/caldav` and `/.well-known/carddav` to Radicale.\
+`opencloud` runs OpenCloud and Radicale in one rootless pod. Only OpenCloud is\
+published through Traefik (container port 9200, host loopback 18020); its proxy\
+config (`/home/opencloud/podman/opencloud/config/proxy.yaml`) forwards\
+`/caldav/`, `/carddav/`, `/.well-known/caldav` and `/.well-known/carddav` to\
+Radicale.\
 OpenCloud authenticates the request and passes the user in `X-Remote-User`;\
 Radicale uses `http_x_remote_user` auth and must not be exposed directly.
 
@@ -72,7 +78,7 @@ Removing relay: If `relay_instances` is removed from secrets, clients connect di
 Synapse and lk-jwt run as two sides of one Matrix Application Service.\
 Each service renders its own registration file from its own secrets:
 
-- `synapse` -> `/opt/podman/synapse/data/lk-jwt-registration.yaml`, loaded via
+- `synapse` -> `/home/synapse/podman/data/lk-jwt-registration.yaml`, loaded via
   `app_service_config_files`.
 - `element-call` -> `/opt/podman/element-call/config/lk-jwt-registration.yaml`,
   read by lk-jwt via `LIVEKIT_AS_REGISTRATION_FILE`.
@@ -87,9 +93,42 @@ the LiveKit API credentials.
 `synapse.matrix_rtc_domain` and `livekit.rtc_domain` must point at the same public host.
 
 The two registration files are local to their service, so deploy order does not matter.\
-Each deploy writes its registration file before restarting its pod.\
-Synapse's file is chowned to `991:991` because the official image drops root\
-privileges to that UID/GID in `start.py`.
+Each deploy writes its registration file before restarting its pod.
+
+The whole Matrix stack is rootless. Each service runs under its own host user (`synapse`, `element`, `element-call`) with Quadlet units in `~/.config/containers/systemd` and Traefik routes in `/etc/traefik/dynamic/`.\
+The Synapse pod uses `UserNS=keep-id:uid=991,gid=991` so the image's `991:991` maps onto the host `synapse` user; Synapse data and the PostgreSQL cluster live in `/home/synapse/podman/{data,db}` and are writable by the containers.\
+Element/Element Call configs stay read-only under `/opt/podman/`.
+
+OpenCloud and Radicale run as host user `opencloud`; both containers use\
+`UserNS=keep-id:uid=1000,gid=1000`, and config/data live under\
+`/home/opencloud/podman/{opencloud,radicale}`. MiroTalk runs as host user\
+`mirotalk`, with its env at `/home/mirotalk/podman/config/mirotalk.env` and\
+media ports published directly.
+
+OpenCloud verifies its own OIDC discovery through `https://<domain>`. The pod\
+maps `opencloud.domain` to pod loopback, and `opencloud-hairpin-proxy` forwards\
+pod `:443` to rootless Traefik on host loopback `:8443`. This is required for\
+the same reason as the Matrix lk-jwt proxy: host `:443` is only an external\
+firewalld forward and is not reached reliably from a pasta namespace.
+
+lk-jwt uses `https://<server_name>/.well-known/matrix/server` only to discover
+the homeserver base URL for its OpenID token check. Synapse serves that document
+via `serve_server_wellknown` on the client listener. The actual check is OpenID
+userinfo at `https://<server_name>/_matrix/federation/v1/openid/userinfo`,
+served by the `openid` resource. Federation is not enabled: the listener has
+only `[client, openid]`, no `federation` resource.
+
+Rootful Traefik published host `:443` directly, so lk-jwt's discovery request
+reached it. Rootless Traefik publishes `:8443`; host `:443` is only a firewalld
+forward for external ingress, and a connection originating from the rootless
+pasta pod does not reliably traverse that forward. The pod maps both the
+homeserver name and `livekit.rtc_domain` to pod loopback, and
+`matrix-hairpin-proxy` forwards pod `:443` to rootless Traefik on host loopback
+`:8443`. No `8448` listener is published.
+
+## news_bot
+
+`news_bot` runs rootless as `news_bot` in a Quadlet pod. The bot listens on loopback `:8787`; the `telegram_get@` units are started by two user timers (08:00 and 18:00) and publish to that port. The LLM prompt is optional; when present it is written `0644` and mounted read-only. Config lives under `/home/news_bot/podman/config` and state under `/home/news_bot/podman/state`. Deploys do not pull images; Podman pulls the configured image when the unit starts.
 
 ## License
 
