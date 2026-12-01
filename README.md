@@ -15,6 +15,7 @@ All templated, versioned and deployed over SSH or distributed via Gcore Edge Sto
     - [File and directory permissions](docs/usage.md#file-and-directory-permissions)
     - [Restart command](docs/usage.md#restart-command)
     - [Dynamic file paths](docs/usage.md#dynamic-file-paths)
+    - [Symlinks](docs/usage.md#symlinks)
     - [Multi-instance services with `instances_key`](docs/usage.md#multi-instance-services-with-instances_key)
     - [SSH multiplexing](docs/usage.md#ssh-multiplexing)
     - [CLI](docs/usage.md#cli)

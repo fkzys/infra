@@ -52,6 +52,17 @@ def ssh_read_file(target: str, path: str, port: int = 22) -> str:
     return result.stdout
 
 
+def ssh_readlink(target: str, path: str, port: int = 22) -> str:
+    result = subprocess.run(
+        ['ssh', *_ssh_opts(port), target,
+         f'readlink -- {shlex.quote(path)} 2>/dev/null || true'],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RemoteError(result.stderr.strip() or f'ssh exited with {result.returncode}')
+    return result.stdout.strip()
+
+
 def rsync_file(local: Path, target: str, remote: str, port: int = 22) -> bool:
     result = subprocess.run(
         ['rsync', '-az', '--checksum', '--itemize-changes',

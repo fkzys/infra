@@ -1,11 +1,12 @@
+import argparse
+import shlex
 import subprocess
 import sys
 import tempfile
-import argparse
 from pathlib import Path
 
 from lib.sops import decrypt_sops
-from lib.remote import ssh_run, ssh_read_file, rsync_file, RemoteError
+from lib.remote import ssh_run, ssh_read_file, ssh_readlink, rsync_file, RemoteError
 from lib.jinja import create_jinja_env
 
 HOSTS_FILE = Path(__file__).resolve().parent.parent / 'secrets' / 'hosts.enc.yaml'
@@ -53,6 +54,7 @@ def _apply_opts(opts: dict, rp: str, target: str, port: int):
 class ServiceDeployer:
     def __init__(self, config: dict):
         self.files = config['files']
+        self.symlinks = config.get('symlinks', [])
         self.setup_dirs = config.get('setup_dirs', [])
         self.restart_cmd = config.get('restart_cmd')
         self.secrets_hooks = config.get('secrets_hooks', [])
@@ -94,6 +96,27 @@ class ServiceDeployer:
             remote_path = remote_path(secrets)
         return tpl, remote_path, opts
 
+    def _parse_symlink_entry(self, entry, secrets):
+        link, link_target = entry[0], entry[1]
+        if callable(link):
+            link = link(secrets)
+        if callable(link_target):
+            link_target = link_target(secrets)
+        return link, link_target
+
+    def _iter_symlinks(self, secrets, instance_name=None):
+        entries = self.symlinks(secrets, instance_name) if callable(self.symlinks) else self.symlinks
+        return [self._parse_symlink_entry(entry, secrets) for entry in entries]
+
+    @staticmethod
+    def _print_unreachable(exc):
+        detail = str(exc)
+        if '\n' in detail:
+            print(f"\033[1;35munreachable\033[0m:", file=sys.stderr)
+            print(detail, file=sys.stderr)
+        else:
+            print(f"\033[1;35munreachable\033[0m: {detail}", file=sys.stderr)
+
     def _parse_dir_entry(self, entry, secrets, instance_name=None):
         if isinstance(entry, tuple):
             d, opts = entry[0], entry[1] if len(entry) > 1 else {}
@@ -123,6 +146,9 @@ class ServiceDeployer:
             print(f"\033[1;33m═══ {name} → {rp}{_fmt_opts(opts)} ═══\033[0m")
             print(env.get_template(tpl).render(**ctx))
             print()
+        for link, link_target in self._iter_symlinks(secrets, instance_name):
+            print(f"\033[1;33m═══ {link} -> {link_target} ═══\033[0m")
+            print()
 
     def diff(self, hosts, secrets, env, instance_name=None) -> bool:
         ctx = self._build_context(secrets, instance_name)
@@ -137,12 +163,7 @@ class ServiceDeployer:
             try:
                 remote_content = ssh_read_file(target, rp, port)
             except RemoteError as exc:
-                detail = str(exc)
-                if '\n' in detail:
-                    print(f"\033[1;35munreachable\033[0m:", file=sys.stderr)
-                    print(detail, file=sys.stderr)
-                else:
-                    print(f"\033[1;35munreachable\033[0m: {detail}", file=sys.stderr)
+                self._print_unreachable(exc)
                 return False
             if rendered == remote_content:
                 print(f"  \033[0;32m✓\033[0m {name}{_fmt_opts(opts)}")
@@ -157,6 +178,17 @@ class ServiceDeployer:
                                     '--label', str(Path(self.templates_dir) / tpl),
                                     rf.name, lf.name])
                 print()
+        for link, link_target in self._iter_symlinks(secrets, instance_name):
+            try:
+                remote_target = ssh_readlink(target, link, port)
+            except RemoteError as exc:
+                self._print_unreachable(exc)
+                return False
+            if remote_target == link_target:
+                print(f"  \033[0;32m✓\033[0m {link} -> {link_target}")
+            else:
+                current = remote_target or '(missing)'
+                print(f"  \033[1;33m→\033[0m {link} differs: {current} -> {link_target}")
         return True
 
     def deploy(self, hosts, secrets, env, instance_name=None, no_restart=False,
@@ -195,6 +227,19 @@ class ServiceDeployer:
                 else:
                     print(f"  \033[0;32m✓\033[0m {tpl.removesuffix('.j2')} unchanged")
                 _apply_opts(opts, rp, target, port)
+
+        for link, link_target in self._iter_symlinks(secrets, instance_name):
+            try:
+                remote_target = ssh_readlink(target, link, port)
+            except RemoteError as exc:
+                self._print_unreachable(exc)
+                sys.exit(1)
+            if remote_target == link_target:
+                print(f"  \033[0;32m✓\033[0m {link} unchanged")
+            else:
+                ssh_run(target, f'ln -sfn {shlex.quote(link_target)} {shlex.quote(link)}', port)
+                print(f"  \033[1;33m→\033[0m {link} updated")
+                changed = True
 
         for hook in self.secrets_hooks:
             hook(secrets, target, port)
