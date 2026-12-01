@@ -223,6 +223,29 @@ class TestRemote:
             ssh_read_file("user@host", "/etc/conf")
 
     @patch("subprocess.run")
+    def test_ssh_readlink(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="/dev/null\n", returncode=0)
+        from lib.remote import ssh_readlink
+        assert ssh_readlink("user@host", "/etc/systemd/user/foo.service") == "/dev/null"
+        assert "readlink" in mock_run.call_args[0][0][-1]
+
+    @patch("subprocess.run")
+    def test_ssh_readlink_missing_returns_empty(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="", returncode=0)
+        from lib.remote import ssh_readlink
+        assert ssh_readlink("user@host", "/nonexistent") == ""
+
+    @patch("subprocess.run")
+    def test_ssh_readlink_failure_raises(self, mock_run):
+        mock_run.return_value = MagicMock(
+            stdout="", returncode=255,
+            stderr="ssh: connect to host s.example.com port 22: Connection refused",
+        )
+        from lib.remote import ssh_readlink, RemoteError
+        with pytest.raises(RemoteError, match="Connection refused"):
+            ssh_readlink("user@host", "/etc/systemd/user/foo.service")
+
+    @patch("subprocess.run")
     def test_rsync_checksum_changed(self, mock_run):
         mock_run.return_value = MagicMock(stdout="<fc.st...... file.conf\n", returncode=0)
         from lib.remote import rsync_file
@@ -634,6 +657,30 @@ class TestServiceDeployer:
         )
         assert rp == "/opt/myapp/conf"
 
+    def test_parse_symlink_entry_link_then_target(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        assert d._parse_symlink_entry(
+            ("/etc/systemd/user/foo.service", "/dev/null"), {}
+        ) == ("/etc/systemd/user/foo.service", "/dev/null")
+
+    def test_parse_symlink_entry_callables(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        link, link_target = d._parse_symlink_entry(
+            (lambda s: f"/etc/{s['name']}", lambda s: "/dev/null"),
+            {"name": "foo"},
+        )
+        assert link == "/etc/foo"
+        assert link_target == "/dev/null"
+
+    def test_iter_symlinks_callable(self, tmp_path):
+        d = self._make_deployer(
+            tmp_path,
+            symlinks=lambda secrets, instance_name: [
+                (f"/etc/{instance_name}.service", "/dev/null")
+            ],
+        )
+        assert d._iter_symlinks({}, "foo") == [("/etc/foo.service", "/dev/null")]
+
     # ── _parse_dir_entry / _flatten_dirs ──
 
     def test_parse_dir_entry_tuple(self, tmp_path):
@@ -749,6 +796,17 @@ class TestServiceDeployer:
         out = capsys.readouterr().out
         assert "root:root" in out
         assert "600" in out
+
+    def test_render_shows_symlinks(self, tmp_path, capsys):
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        from lib.jinja import create_jinja_env
+        d.render({"host": "srv1"}, create_jinja_env(tmp_path))
+        out = capsys.readouterr().out
+        assert "/etc/systemd/user/foo.service -> /dev/null" in out
 
     # ── deploy ──
 
@@ -888,6 +946,52 @@ class TestServiceDeployer:
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
         chown_chmod = [c for c in mock_ssh.call_args_list if "chown" in str(c) or "chmod" in str(c)]
         assert len(chown_chmod) >= 1
+
+    @patch("lib.deploy.ssh_readlink", return_value="")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_creates_symlink(self, mock_ssh, mock_readlink, tmp_path):
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        link_calls = [str(c) for c in mock_ssh.call_args_list if "ln -sfn" in str(c)]
+        assert len(link_calls) == 1
+        assert "/dev/null" in link_calls[0]
+        assert "/etc/systemd/user/foo.service" in link_calls[0]
+
+    @patch("lib.deploy.ssh_readlink", return_value="/dev/null")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_keeps_matching_symlink(self, mock_ssh, mock_readlink, tmp_path):
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert not any("ln -sfn" in str(c) for c in mock_ssh.call_args_list)
+
+    @patch("lib.deploy.ssh_readlink", return_value="")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_symlink_change_triggers_restart(self, mock_ssh, mock_readlink, tmp_path):
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+            restart_cmd="systemctl daemon-reload",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert any("daemon-reload" in str(c) for c in mock_ssh.call_args_list)
 
     @patch("lib.deploy.rsync_file", return_value=True)
     @patch("lib.deploy._apply_opts")
@@ -1066,6 +1170,47 @@ class TestDiff:
         assert "unreachable" in captured.err
         assert "srv1" in captured.out
         assert "✓" not in captured.out
+
+    @patch("lib.deploy.ssh_readlink", return_value="/dev/null")
+    def test_diff_reports_matching_symlink(self, mock_readlink, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is True
+        out = capsys.readouterr().out
+        assert "✓" in out
+        assert "/etc/systemd/user/foo.service -> /dev/null" in out
+
+    @patch("lib.deploy.ssh_readlink", return_value="/old")
+    def test_diff_reports_differing_symlink(self, mock_readlink, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is True
+        out = capsys.readouterr().out
+        assert "/old -> /dev/null" in out
+
+    @patch("lib.deploy.ssh_readlink")
+    def test_diff_symlink_unreachable_host(self, mock_readlink, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        from lib.remote import RemoteError
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            symlinks=[("/etc/systemd/user/foo.service", "/dev/null")],
+        )
+        mock_readlink.side_effect = RemoteError("ssh: connect to host s.example.com port 22: Connection refused")
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is False
+        assert "unreachable" in capsys.readouterr().err
 
     @patch("lib.deploy.load_hosts")
     @patch("lib.deploy.decrypt_sops")

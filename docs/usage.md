@@ -104,6 +104,23 @@ Deploys never pull images explicitly — Podman pulls the configured image when 
 Useful when paths depend on secrets (e.g., container name from `common.basename`).\
 Static lists still work as before — callable is checked first.
 
+## Symlinks
+
+`symlinks` is a list of `(link, target)` pairs. The link is created or replaced
+with `ln -sfn`, so `render`, `diff` and `deploy` all understand it:
+
+```python
+'symlinks': [
+    ('/etc/systemd/user/example.service', '/dev/null'),
+],
+```
+
+A link to `/dev/null` masks the systemd user unit for every user, equivalent to
+`systemctl --global mask example.service`.
+
+`symlinks` can also be a callable that receives `(secrets, instance_name)`, and
+each link or target can be a callable that receives `secrets`.
+
 ## Multi-instance services with `instances_key`
 
 The `ServiceDeployer` supports deploying multiple instances of the same service from a single secrets file.\
