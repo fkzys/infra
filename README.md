@@ -45,7 +45,7 @@ All templated, versioned and deployed over SSH or distributed via Gcore Edge Sto
 | `system` | Base OS hardening: sshd, sysctl, systemd-networkd, maintenance timers (btrfs scrub, paccache, sysctl reapply) |
 | `firewall` | Firewalld zones: public, wireguard, filter-closed, trusted — ports opened per-instance from secrets |
 | `backup` | Restic backups to S3: btrfs snapshots of opencloud, radicale and synapse, backup + prune timers |
-| `certs` | Centralized wildcard TLS certificates (Google ACME + Cloudflare DNS challenge via lego) |
+| `certs` | Centralized wildcard TLS certificates (Google Trust Services / Let's Encrypt ACME + Cloudflare DNS challenge via lego) |
 | `traefik` | Reverse proxy, TLS termination |
 | `synapse` | Matrix homeserver + PostgreSQL |
 | `element` | Element Web + Synapse Admin |

@@ -22,8 +22,10 @@ server2:
 ```yaml
 domain: example.com
 acme_email: you@example.com
-acme_eab_kid: "..."
+acme_eab_kid: "..."            # Google Trust Services production EAB
 acme_eab_hmac: "..."
+acme_eab_kid_test: "..."       # Google staging EAB
+acme_eab_hmac_test: "..."
 cf_api_token: "..."
 
 targets:

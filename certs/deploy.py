@@ -2,18 +2,23 @@
 """
 Centralized wildcard certificate management.
 
-Obtains a wildcard cert from Google ACME via Cloudflare DNS challenge
-using lego, stores locally, distributes to /opt/podman/tls/ on remote servers.
+Obtains a wildcard cert from Google Trust Services or Let's Encrypt via
+Cloudflare DNS challenge using lego, stores locally, distributes to
+/opt/podman/tls/ on remote servers.
+
+A test (staging) certificate can be obtained with --test. It is stored
+separately and is never distributed.
 
 DNS propagation checks go through a local DoH proxy by default. The upstream
 can be Cloudflare, Gcore Public DNS, a custom URL, or a plain resolver; the
 proxy can also be disabled to use the system resolver.
 
 Usage:
-    python deploy.py status
-    python deploy.py issue [--force] [--resolver NAME|URL|ADDR | --no-doh]
+    python deploy.py status [--test]
+    python deploy.py issue [--force] [--ca NAME|URL] [--test]
+                           [--resolver NAME|URL|ADDR | --no-doh]
     python deploy.py distribute [HOST]
-    python deploy.py renew [--resolver NAME|URL|ADDR | --no-doh]
+    python deploy.py renew [--ca NAME|URL] [--resolver NAME|URL|ADDR | --no-doh]
 """
 import os
 import sys
@@ -42,6 +47,33 @@ DOH_UPSTREAMS = {
     "gcore": "https://gcoredns.com/dns-query",
 }
 DEFAULT_RESOLVER = "cloudflare"
+
+ACME_CAS = {
+    "google": {
+        "prod": "https://dv.acme-v02.api.pki.goog/directory",
+        "test": "https://dv.acme-v02.test-api.pki.goog/directory",
+        "eab": True,
+    },
+    "letsencrypt": {
+        "prod": "https://acme-v02.api.letsencrypt.org/directory",
+        "test": "https://acme-staging-v02.api.letsencrypt.org/directory",
+        "eab": False,
+    },
+}
+DEFAULT_CA = "google"
+
+
+def resolve_acme(ca: str | None, test: bool) -> tuple[str, bool]:
+    """Map --ca/--test to (ACME directory URL, EAB required).
+
+    A custom directory URL is used as-is; --test then only selects the
+    separate test store and does not rewrite the URL.
+    """
+    ca = ca or DEFAULT_CA
+    spec = ACME_CAS.get(ca)
+    if spec is None:
+        return ca, False
+    return spec["test" if test else "prod"], spec["eab"]
 
 
 def resolve_dns(resolver: str | None, no_doh: bool) -> tuple[str | None, str | None]:
@@ -78,9 +110,14 @@ def stop_doh_proxy(proc: subprocess.Popen):
     proc.wait(timeout=5)
 
 
-def cert_paths(domain: str) -> tuple[Path, Path]:
+def cert_store_path(test: bool = False) -> Path:
+    """Return the lego store directory for production or test certificates."""
+    return CERT_STORE / ("lego-test" if test else "lego")
+
+
+def cert_paths(domain: str, test: bool = False) -> tuple[Path, Path]:
     """Return local lego output paths for a wildcard domain."""
-    certs_dir = CERT_STORE / "lego" / "certificates"
+    certs_dir = cert_store_path(test) / "certificates"
     return certs_dir / f"_.{domain}.crt", certs_dir / f"_.{domain}.key"
 
 
@@ -99,12 +136,26 @@ def read_expiry(cert_file: Path) -> datetime | None:
 
 
 def issue(secrets: dict, force: bool = False,
-          resolver: str | None = None, no_doh: bool = False) -> bool:
+          resolver: str | None = None, no_doh: bool = False,
+          ca: str | None = None, test: bool = False) -> bool:
     """Obtain or renew the wildcard certificate using lego."""
     if not shutil.which("lego"):
         print("ERROR: lego not found in PATH", file=sys.stderr)
         print("  https://github.com/go-acme/lego#installation", file=sys.stderr)
         sys.exit(1)
+
+    directory, eab_required = resolve_acme(ca, test)
+    eab_kid = eab_hmac = None
+    if eab_required:
+        suffix = "_test" if test else ""
+        eab_kid = secrets.get(f"acme_eab_kid{suffix}")
+        eab_hmac = secrets.get(f"acme_eab_hmac{suffix}")
+        if not eab_kid or not eab_hmac:
+            print(f"ERROR: acme_eab_kid{suffix} and acme_eab_hmac{suffix} "
+                  f"are required for {ca or DEFAULT_CA} "
+                  f"{'test' if test else 'production'} certificates",
+                  file=sys.stderr)
+            sys.exit(1)
 
     upstream, lego_resolver = resolve_dns(resolver, no_doh)
     if upstream and not shutil.which("dnsproxy"):
@@ -114,7 +165,7 @@ def issue(secrets: dict, force: bool = False,
         sys.exit(1)
 
     domain = secrets["domain"]
-    crt, _ = cert_paths(domain)
+    crt, _ = cert_paths(domain, test)
     exists = crt.exists()
 
     if exists and not force:
@@ -140,17 +191,19 @@ def issue(secrets: dict, force: bool = False,
 
         cmd = ["lego"] + action + [
             "--email", secrets["acme_email"],
-            "--server", "https://dv.acme-v02.api.pki.goog/directory",
-            "--eab",
-            "--eab.kid", secrets["acme_eab_kid"],
-            "--eab.hmac", secrets["acme_eab_hmac"],
+            "--server", directory,
+        ]
+        if eab_kid:
+            cmd.extend(["--eab", "--eab.kid", eab_kid,
+                        "--eab.hmac", eab_hmac])
+        cmd.extend([
             "--dns", "cloudflare",
             "--dns.propagation.disable-ans",
             "--domains", f"*.{domain}",
             "--domains", domain,
-            "--path", str(CERT_STORE / "lego"),
+            "--path", str(cert_store_path(test)),
             "--accept-tos",
-        ]
+        ])
         if lego_resolver:
             cmd.extend(["--dns.resolvers", lego_resolver])
 
@@ -161,7 +214,9 @@ def issue(secrets: dict, force: bool = False,
             "CLOUDFLARE_POLLING_INTERVAL": "5",
         }
 
-        print(f"  requesting *.{domain} ...")
+        if test:
+            print("  \033[1;33mtest certificate\033[0m")
+        print(f"  requesting *.{domain} from {directory} ...")
         r = subprocess.run(cmd, env=env)
     finally:
         if proxy:
@@ -176,6 +231,8 @@ def issue(secrets: dict, force: bool = False,
         sys.exit(1)
 
     print(f"  \033[0;32m✓\033[0m certificate ready")
+    if test:
+        print(f"  test cert in {cert_store_path(test)}")
     return True
 
 
@@ -236,12 +293,14 @@ def distribute(secrets: dict, hosts: dict, only_host: str = None):
             print(f"  \033[0;32m✓\033[0m no changes")
 
 
-def status(secrets: dict):
+def status(secrets: dict, test: bool = False):
     """Print certificate status."""
     domain = secrets["domain"]
-    crt, _ = cert_paths(domain)
+    crt, _ = cert_paths(domain, test)
 
     print(f"\n  domains:  *.{domain}, {domain}")
+    if test:
+        print("  type:     test certificate (not trusted)")
 
     if crt.exists():
         expiry = read_expiry(crt)
@@ -267,12 +326,33 @@ def main():
   python deploy.py issue --resolver gcore                        Gcore
   python deploy.py issue --resolver https://dns.google/dns-query custom
   python deploy.py issue --resolver 1.1.1.1:53                   plain
+  python deploy.py issue --no-doh                                system resolver
 
---resolver and --no-doh also work with renew.""",
+CA examples:
+  python deploy.py issue --ca google                             Google Trust Services
+  python deploy.py issue --ca letsencrypt                        Let's Encrypt
+  python deploy.py issue --ca letsencrypt --test                 Let's Encrypt staging
+  python deploy.py issue --ca google --test                      Google staging
+  python deploy.py issue --ca https://acme.example/directory     custom ACME URL
+
+--resolver/--no-doh work with issue and renew; --ca also works with renew;
+--test works with issue and status only.""",
     )
     parser.add_argument("command", choices=["status", "issue", "distribute", "renew"])
     parser.add_argument("host", nargs="?", help="target host for distribute")
     parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--ca", metavar="NAME|URL",
+        help="ACME certificate authority:\n"
+             "  google        Google Trust Services (default, EAB required)\n"
+             "  letsencrypt   Let's Encrypt\n"
+             "  https://...   custom ACME directory URL",
+    )
+    parser.add_argument(
+        "--test", action="store_true",
+        help="obtain a test certificate via the CA's staging endpoint;\n"
+             "it's stored in .certstore/lego-test and isn't distributed",
+    )
     dns = parser.add_mutually_exclusive_group()
     dns.add_argument(
         "--resolver", metavar="VALUE",
@@ -288,18 +368,23 @@ def main():
     )
     args = parser.parse_args()
 
+    if args.test and args.command not in ("issue", "status"):
+        parser.error("--test is only supported with 'issue' and 'status'")
+    if args.ca and args.ca not in ACME_CAS and "://" not in args.ca:
+        parser.error("--ca must be google, letsencrypt, or a directory URL")
+
     secrets = decrypt_sops(SECRETS_FILE)
     hosts = load_hosts()
 
     if args.command == "status":
-        status(secrets)
+        status(secrets, test=args.test)
     elif args.command == "issue":
-        issue(secrets, force=args.force,
-              resolver=args.resolver, no_doh=args.no_doh)
+        issue(secrets, force=args.force, resolver=args.resolver,
+              no_doh=args.no_doh, ca=args.ca, test=args.test)
     elif args.command == "distribute":
         distribute(secrets, hosts, only_host=args.host)
     elif args.command == "renew":
-        issue(secrets, resolver=args.resolver, no_doh=args.no_doh)
+        issue(secrets, resolver=args.resolver, no_doh=args.no_doh, ca=args.ca)
         distribute(secrets, hosts)
 
 
