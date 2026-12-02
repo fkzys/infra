@@ -84,7 +84,7 @@ Unlike file permissions, directory permissions are not shown in `render`/`diff`.
 
 Useful when the restart command depends on per-instance secrets or unit names.
 
-Deploys never pull images explicitly — Podman pulls the configured image when the unit starts.
+Deploys doesn't pull images explicitly because Podman pulls the configured image when the unit starts.
 
 ## Dynamic file paths
 
@@ -265,27 +265,35 @@ it pulls the rest of the configs, including the sing-box init script, from the s
 
 Wildcard certificate is managed centrally by `certs/deploy.py`:
 
-1. Obtains `*.example.com` from Google ACME via Cloudflare DNS challenge using [lego](https://github.com/go-acme/lego)
+1. Obtains `*.example.com` from Google Trust Services or Let's Encrypt via Cloudflare DNS challenge using [lego](https://github.com/go-acme/lego)
 2. Uses a local DoH proxy ([dnsproxy](https://github.com/AdguardTeam/dnsproxy)) to bypass DNS caching during propagation checks — Cloudflare by default, Gcore Public DNS or a custom resolver can be selected, or the proxy can be disabled
-3. Stores certificate locally in `.certstore/`
+3. Stores certificate locally in `.certstore/` for prod and in `.certstore/lego-test/` for staging
 4. Distributes cert and key to `/opt/podman/tls/` on target servers via rsync
-5. Triggers Traefik config reload via `touch` on dynamic config (no restart needed)
+5. Triggers Traefik config reload via `touch` on dynamic config
 
 ```bash
 cd certs/
 python deploy.py status                # certificate expiry
-python deploy.py issue                 # obtain/renew
+python deploy.py status --test         # test certificate expiry
+python deploy.py issue                 # obtain/renew from Google
 python deploy.py issue --force         # regardless of expiry
-python deploy.py issue --resolver gcore                  # Gcore Public DNS over DoH
-python deploy.py issue --resolver https://dns.google/dns-query  # custom DoH upstream
-python deploy.py issue --resolver 1.1.1.1:53             # plain resolver, no proxy
-python deploy.py issue --no-doh                          # system resolver, no proxy
+python deploy.py issue --ca letsencrypt                  # Let's Encrypt
+python deploy.py issue --ca letsencrypt --test           # Let's Encrypt staging
+python deploy.py issue --ca google --test                # Google staging
+python deploy.py issue --ca https://acme.example/directory  # custom ACME URL
+python deploy.py issue --resolver gcore                  # Gcore DoH
+python deploy.py issue --resolver https://dns.google/dns-query  # custom DoH
+python deploy.py issue --resolver 1.1.1.1:53             # plain resolver
+python deploy.py issue --no-doh                          # system resolver
 python deploy.py distribute            # to all target servers
 python deploy.py distribute server1    # specific server
 python deploy.py renew                 # issue if <30 days + distribute
 ```
 
-`--resolver` and `--no-doh` also work with `renew`.
+`--ca` and `--resolver`/`--no-doh` also work with `renew`.\
+`--test` works with `issue` and `status` only: it uses the CA's staging endpoint, stores the certificate separately and don't distribute it.\
+Google staging requires its own `acme_eab_kid_test` / `acme_eab_hmac_test` credentials while Let's Encrypt does not use EAB.\
+A custom ACME URL is used as-is and is issued without EAB.
 
 Traefik reads certificates from `/etc/ssl/tls/` via file provider with `watch: true`; the host directory
 `/opt/podman/tls/` is mounted read-only there. Updating the cert files and touching the dynamic config
