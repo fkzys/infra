@@ -5,11 +5,15 @@ Centralized wildcard certificate management.
 Obtains a wildcard cert from Google ACME via Cloudflare DNS challenge
 using lego, stores locally, distributes to /opt/podman/tls/ on remote servers.
 
+DNS propagation checks go through a local DoH proxy by default. The upstream
+can be Cloudflare, Gcore Public DNS, a custom URL, or a plain resolver; the
+proxy can also be disabled to use the system resolver.
+
 Usage:
     python deploy.py status
-    python deploy.py issue [--force]
+    python deploy.py issue [--force] [--resolver NAME|URL|ADDR | --no-doh]
     python deploy.py distribute [HOST]
-    python deploy.py renew
+    python deploy.py renew [--resolver NAME|URL|ADDR | --no-doh]
 """
 import os
 import sys
@@ -33,13 +37,36 @@ SECRETS_FILE = BASE / "secrets" / "secrets.enc.yaml"
 
 RENEW_DAYS = 30
 DOH_PROXY_PORT = 5053
+DOH_UPSTREAMS = {
+    "cloudflare": "https://1.1.1.1/dns-query",
+    "gcore": "https://gcoredns.com/dns-query",
+}
+DEFAULT_RESOLVER = "cloudflare"
 
 
-def start_doh_proxy() -> subprocess.Popen:
-    """Start a local DNS proxy with DoH upstream for lego."""
+def resolve_dns(resolver: str | None, no_doh: bool) -> tuple[str | None, str | None]:
+    """Map a --resolver value to (dnsproxy upstream, lego resolver).
+
+    DoH names and URLs run through the local dnsproxy; plain addresses are
+    passed to lego directly. With --no-doh lego uses the system resolver.
+    """
+    if no_doh:
+        return None, None
+
+    resolver = resolver or DEFAULT_RESOLVER
+    upstream = DOH_UPSTREAMS.get(resolver)
+    if upstream is None and "://" in resolver:
+        upstream = resolver
+    if upstream:
+        return upstream, f"127.0.0.1:{DOH_PROXY_PORT}"
+    return None, resolver
+
+
+def start_doh_proxy(upstream: str) -> subprocess.Popen:
+    """Start a local DNS proxy with the given upstream for lego."""
     proc = subprocess.Popen(
         ["dnsproxy", "-l", "127.0.0.1", "-p", str(DOH_PROXY_PORT),
-         "-u", "https://1.1.1.1/dns-query"],
+         "-u", upstream],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     time.sleep(1)
@@ -71,11 +98,19 @@ def read_expiry(cert_file: Path) -> datetime | None:
     )
 
 
-def issue(secrets: dict, force: bool = False) -> bool:
+def issue(secrets: dict, force: bool = False,
+          resolver: str | None = None, no_doh: bool = False) -> bool:
     """Obtain or renew the wildcard certificate using lego."""
     if not shutil.which("lego"):
         print("ERROR: lego not found in PATH", file=sys.stderr)
         print("  https://github.com/go-acme/lego#installation", file=sys.stderr)
+        sys.exit(1)
+
+    upstream, lego_resolver = resolve_dns(resolver, no_doh)
+    if upstream and not shutil.which("dnsproxy"):
+        print("ERROR: dnsproxy not found in PATH (required for DoH; "
+              "use --no-doh)", file=sys.stderr)
+        print("  https://github.com/AdguardTeam/dnsproxy", file=sys.stderr)
         sys.exit(1)
 
     domain = secrets["domain"]
@@ -92,7 +127,7 @@ def issue(secrets: dict, force: bool = False) -> bool:
 
     CERT_STORE.mkdir(parents=True, exist_ok=True)
 
-    proxy = start_doh_proxy()
+    proxy = start_doh_proxy(upstream) if upstream else None
     try:
 
         if exists:
@@ -111,12 +146,13 @@ def issue(secrets: dict, force: bool = False) -> bool:
             "--eab.hmac", secrets["acme_eab_hmac"],
             "--dns", "cloudflare",
             "--dns.propagation.disable-ans",
-            "--dns.resolvers", f"127.0.0.1:{DOH_PROXY_PORT}",
             "--domains", f"*.{domain}",
             "--domains", domain,
             "--path", str(CERT_STORE / "lego"),
             "--accept-tos",
         ]
+        if lego_resolver:
+            cmd.extend(["--dns.resolvers", lego_resolver])
 
         env = {
             **os.environ,
@@ -128,7 +164,8 @@ def issue(secrets: dict, force: bool = False) -> bool:
         print(f"  requesting *.{domain} ...")
         r = subprocess.run(cmd, env=env)
     finally:
-        stop_doh_proxy(proxy)
+        if proxy:
+            stop_doh_proxy(proxy)
 
     if r.returncode != 0:
         print("ERROR: lego failed", file=sys.stderr)
@@ -222,10 +259,33 @@ def status(secrets: dict):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Wildcard certificate management")
+    parser = argparse.ArgumentParser(
+        description="Wildcard certificate management",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog="""resolver examples:
+  python deploy.py issue                                         Cloudflare
+  python deploy.py issue --resolver gcore                        Gcore
+  python deploy.py issue --resolver https://dns.google/dns-query custom
+  python deploy.py issue --resolver 1.1.1.1:53                   plain
+
+--resolver and --no-doh also work with renew.""",
+    )
     parser.add_argument("command", choices=["status", "issue", "distribute", "renew"])
-    parser.add_argument("host", nargs="?", help="target host (for distribute)")
+    parser.add_argument("host", nargs="?", help="target host for distribute")
     parser.add_argument("--force", action="store_true")
+    dns = parser.add_mutually_exclusive_group()
+    dns.add_argument(
+        "--resolver", metavar="VALUE",
+        help="DNS resolver for propagation checks:\n"
+             "  cloudflare    Cloudflare DoH via local proxy (default)\n"
+             "  gcore         Gcore Public DNS DoH via local proxy\n"
+             "  https://...   custom DoH upstream via local proxy\n"
+             "  HOST[:PORT]   plain resolver, passed to lego directly",
+    )
+    dns.add_argument(
+        "--no-doh", action="store_true",
+        help="disable the local DoH proxy and use the system resolver",
+    )
     args = parser.parse_args()
 
     secrets = decrypt_sops(SECRETS_FILE)
@@ -234,11 +294,12 @@ def main():
     if args.command == "status":
         status(secrets)
     elif args.command == "issue":
-        issue(secrets, force=args.force)
+        issue(secrets, force=args.force,
+              resolver=args.resolver, no_doh=args.no_doh)
     elif args.command == "distribute":
         distribute(secrets, hosts, only_host=args.host)
     elif args.command == "renew":
-        issue(secrets)
+        issue(secrets, resolver=args.resolver, no_doh=args.no_doh)
         distribute(secrets, hosts)
 
 
