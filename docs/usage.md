@@ -266,7 +266,7 @@ it pulls the rest of the configs, including the sing-box init script, from the s
 Wildcard certificate is managed centrally by `certs/deploy.py`:
 
 1. Obtains `*.example.com` from Google ACME via Cloudflare DNS challenge using [lego](https://github.com/go-acme/lego)
-2. Uses a local DoH proxy ([dnsproxy](https://github.com/AdguardTeam/dnsproxy)) to bypass DNS caching during propagation checks
+2. Uses a local DoH proxy ([dnsproxy](https://github.com/AdguardTeam/dnsproxy)) to bypass DNS caching during propagation checks — Cloudflare by default, Gcore Public DNS or a custom resolver can be selected, or the proxy can be disabled
 3. Stores certificate locally in `.certstore/`
 4. Distributes cert and key to `/opt/podman/tls/` on target servers via rsync
 5. Triggers Traefik config reload via `touch` on dynamic config (no restart needed)
@@ -276,10 +276,16 @@ cd certs/
 python deploy.py status                # certificate expiry
 python deploy.py issue                 # obtain/renew
 python deploy.py issue --force         # regardless of expiry
+python deploy.py issue --resolver gcore                  # Gcore Public DNS over DoH
+python deploy.py issue --resolver https://dns.google/dns-query  # custom DoH upstream
+python deploy.py issue --resolver 1.1.1.1:53             # plain resolver, no proxy
+python deploy.py issue --no-doh                          # system resolver, no proxy
 python deploy.py distribute            # to all target servers
 python deploy.py distribute server1    # specific server
 python deploy.py renew                 # issue if <30 days + distribute
 ```
+
+`--resolver` and `--no-doh` also work with `renew`.
 
 Traefik reads certificates from `/etc/ssl/tls/` via file provider with `watch: true`; the host directory
 `/opt/podman/tls/` is mounted read-only there. Updating the cert files and touching the dynamic config
