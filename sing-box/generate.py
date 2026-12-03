@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-"""Client/router config generator with pluggable config storage."""
+"""Client/router config generator with pluggable config storage.
+
+Renders client and router configs into .output/ and optionally uploads them to
+Gcore FastEdge or Cloudflare Workers KV. Also lists users and inspects or
+revokes the configs stored in KV.
+
+Usage:
+    python generate.py generate [--upload] [--backend NAME] [--target ...]
+                                [--user NAME ...]
+    python generate.py gen-token [--user NAME ...] [-n COUNT]
+    python generate.py users [--kv] [--backend NAME]
+    python generate.py kv-list [--prefix PREFIX] [--short-id | --full-id]
+    python generate.py kv-revoke USERNAME [-y]
+    python generate.py kv-purge [-y]
+
+Uploaded URLs are recorded in .output/urls.json and .output/urls.md.
+"""
 
 import sys
 import json
@@ -28,6 +44,7 @@ BACKEND_LABELS = {'gcore': 'Gcore', 'cloudflare': 'Cloudflare'}
 
 
 def get_uploader(secrets, backend):
+    """Return an uploader for backend, warning when it is not configured."""
     uploader = BACKENDS[backend](secrets)
     if not uploader:
         print(f"⚠ {BACKEND_LABELS[backend]} not configured in secrets",
@@ -36,6 +53,7 @@ def get_uploader(secrets, backend):
 
 
 def get_jinja_env():
+    """Create the Jinja environment used for config templates."""
     env = create_jinja_env(TEMPLATES_DIR)
     env.filters['to_json'] = lambda x: json.dumps(x, ensure_ascii=False)
     return env
@@ -54,6 +72,7 @@ def render_json(env, template_name, context):
 
 
 def get_user_by_name(secrets, name):
+    """Return the user with the given name, or None."""
     return next(
         (u for u in secrets.get('users', []) if u['name'] == name),
         None
@@ -61,6 +80,7 @@ def get_user_by_name(secrets, name):
 
 
 def get_user_token(user):
+    """Return the user's token, generating and reporting one if it is missing."""
     token = user.get('token')
     if not token:
         token = secrets_module.token_urlsafe(24)
@@ -105,8 +125,6 @@ def format_user_label(username, token, show_id='short'):
     shown = token if show_id == 'full' else token[:6]
     return f"[{username}] ({shown})"
 
-
-# --- URLs persistence with merge ---
 
 def load_existing_urls():
     """Load previously saved urls.json, return empty structure if missing."""
@@ -154,9 +172,8 @@ def save_urls(urls):
     print(f"📋 URLs readme: {readme_file}")
 
 
-# --- Token generation ---
-
 def cmd_gen_token(args):
+    """Print generated tokens or secrets.yaml entries for users."""
     count = args.count or 1
     length = args.token_length
 
@@ -175,9 +192,8 @@ def cmd_gen_token(args):
             print(f"  {secrets_module.token_urlsafe(length)}")
 
 
-# --- KV management ---
-
 def cmd_list_kv(secrets, args):
+    """Print the KV contents as a tree grouped by user token."""
     uploader = get_uploader(secrets, args.backend)
     if not uploader:
         sys.exit(1)
@@ -221,6 +237,7 @@ def cmd_list_kv(secrets, args):
 
 
 def cmd_revoke(secrets, args):
+    """Delete all KV configs belonging to a user."""
     uploader = get_uploader(secrets, args.backend)
     if not uploader:
         sys.exit(1)
@@ -251,6 +268,7 @@ def cmd_revoke(secrets, args):
 
 
 def cmd_purge_kv(secrets, args):
+    """Delete every key from the KV store."""
     uploader = get_uploader(secrets, args.backend)
     if not uploader:
         sys.exit(1)
@@ -272,9 +290,8 @@ def cmd_purge_kv(secrets, args):
     print(f"\n✓ Purged {len(keys)} key(s) from KV")
 
 
-# --- Users ---
-
 def cmd_list_users(secrets, args):
+    """Print users from secrets, optionally grouped by KV presence."""
     users = secrets.get('users', [])
     if not users:
         print("No users found in secrets")
@@ -308,8 +325,6 @@ def cmd_list_users(secrets, args):
             print(f"  {format_user_label(user['name'], user.get('token'))}")
         print()
 
-
-# --- Config generation ---
 
 def generate_client_configs(secrets, env, users, uploader=None):
     """Generate configs for client-type users.
@@ -363,7 +378,6 @@ def generate_router_configs(secrets, env, users, uploader=None):
         router_urls = {}
         token = get_user_token(router_user) if uploader else None
 
-        # Main config
         main_config = render_json(env, 'router_main.json.j2', context)
         (router_dir / 'sing-box.json').write_text(main_config)
         print(f"✓ Created: {router_dir / 'sing-box.json'}")
@@ -373,7 +387,6 @@ def generate_router_configs(secrets, env, users, uploader=None):
             router_urls['main'] = url
             print(f"  ↳ URL: {url}")
 
-        # Proxy outbounds
         prx_filename = 'sing-box_prx.json'
         prx_config = render_json(env, 'router_prx.json.j2', context)
         (router_dir / prx_filename).write_text(prx_config)
@@ -389,8 +402,6 @@ def generate_router_configs(secrets, env, users, uploader=None):
 
     return urls
 
-
-# --- Subcommand handlers ---
 
 def cmd_generate(args):
     """Handle 'generate' subcommand."""
@@ -447,6 +458,7 @@ def cmd_users(args):
 
 
 def add_backend_arg(parser):
+    """Add the shared --backend option to a subcommand parser."""
     parser.add_argument(
         '--backend',
         choices=sorted(BACKENDS),
@@ -456,13 +468,13 @@ def add_backend_arg(parser):
 
 
 def main():
+    """Parse arguments and dispatch to the selected subcommand."""
     parser = argparse.ArgumentParser(
         description='sing-box client/router config generator',
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest='command', required=True)
 
-    # -- generate --
     p_gen = sub.add_parser('generate', help='Generate configs (local + optional upload)',
                            formatter_class=argparse.RawDescriptionHelpFormatter,
                            epilog="""examples:
@@ -482,7 +494,6 @@ def main():
                        help='Generate only for these user(s)')
     p_gen.set_defaults(func=cmd_generate)
 
-    # -- gen-token --
     p_tok = sub.add_parser('gen-token', help='Generate secure token(s)',
                            formatter_class=argparse.RawDescriptionHelpFormatter,
                            epilog="""examples:
@@ -497,7 +508,6 @@ def main():
                        help='Token byte length (default: 24)')
     p_tok.set_defaults(func=cmd_gen_token)
 
-    # -- users --
     p_users = sub.add_parser('users', help='List users from secrets',
                              formatter_class=argparse.RawDescriptionHelpFormatter,
                              epilog="""examples:
@@ -509,7 +519,6 @@ def main():
     add_backend_arg(p_users)
     p_users.set_defaults(func=cmd_users)
 
-    # -- kv-list --
     p_kv_list = sub.add_parser('kv-list', help='List all keys in KV store')
     p_kv_list.add_argument('--prefix',
                            help='Filter keys by prefix')
@@ -521,7 +530,6 @@ def main():
     add_backend_arg(p_kv_list)
     p_kv_list.set_defaults(func=cmd_kv_list)
 
-    # -- kv-revoke --
     p_kv_rev = sub.add_parser('kv-revoke',
                               help='Delete all configs for a user from KV')
     p_kv_rev.add_argument('username', help='User whose configs to delete')
@@ -530,7 +538,6 @@ def main():
     add_backend_arg(p_kv_rev)
     p_kv_rev.set_defaults(func=cmd_kv_revoke)
 
-    # -- kv-purge --
     p_kv_purge = sub.add_parser('kv-purge',
                                 help='Delete ALL keys from KV store')
     p_kv_purge.add_argument('-y', '--yes', action='store_true',

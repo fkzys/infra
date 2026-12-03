@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy Element Web and Synapse Admin on a rootless Podman host."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,10 +15,12 @@ DEFAULT_ADMIN_PORT = 18081
 
 
 def layout_for():
+    """Return the rootless layout for this service."""
     return RootlessLayout.for_service(BASE.name)
 
 
 def build_context(secrets, instance_name=None):
+    """Build the template context for Element."""
     layout = layout_for()
     return {
         **secrets,
@@ -29,6 +33,7 @@ def build_context(secrets, instance_name=None):
 
 
 def make_files(secrets, instance_name=None):
+    """Return the files to render and deploy."""
     layout = layout_for()
     return [
         ('element.yml.j2', f'{TRAEFIK_DYNAMIC}/element.yml',
@@ -43,6 +48,7 @@ def make_files(secrets, instance_name=None):
 
 
 def make_setup_dirs(secrets, instance_name=None):
+    """Return the directories to create before deploying."""
     layout = layout_for()
     return layout.dirs() + [
         (REMOTE_BASE, {'owner': 'root:root', 'mode': '0755'}),
@@ -51,10 +57,12 @@ def make_setup_dirs(secrets, instance_name=None):
 
 
 def pre_deploy(secrets, instance_name=None):
+    """Return the shell command that prepares the host."""
     return layout_for().prepare_cmd(ensure_data=False)
 
 
 def restart_cmd(secrets, instance_name=None):
+    """Return the command that restarts the service units."""
     return layout_for().restart_units('element-web.service synapse-admin.service')
 
 

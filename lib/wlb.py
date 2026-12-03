@@ -49,6 +49,7 @@ def normalize_wlb(wlb):
 
 
 def _validate_cookie_file(wlb, key, instance_name):
+    """Validate one cookie JSON file in the wlb block."""
     raw_cookies = wlb.get(key)
     if not raw_cookies:
         raise ValueError(
@@ -75,6 +76,7 @@ def _validate_cookie_file(wlb, key, instance_name):
 
 
 def validate_wlb(wlb, instance_name):
+    """Validate required env keys and cookie files."""
     for key in ('VK_TOKEN', 'VK_GROUP_ID'):
         if not wlb.get(key):
             raise ValueError(

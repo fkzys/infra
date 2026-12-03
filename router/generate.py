@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Router config generator."""
+"""Router config generator.
+
+Renders router templates locally and optionally uploads them to Gcore FastEdge
+or Cloudflare Workers KV.
+
+Usage:
+    python generate.py list
+    python generate.py render ROUTER [--backend NAME]
+    python generate.py generate ROUTER [--upload] [--backend NAME]
+    python generate.py generate --all [--upload]
+"""
 
 import sys
 import argparse
@@ -23,7 +33,7 @@ BACKENDS = {
 DEFAULT_BACKEND = 'gcore'
 BACKEND_LABELS = {'gcore': 'Gcore', 'cloudflare': 'Cloudflare'}
 
-# (template, output_filename, kv_key)
+# template, output_filename, kv_key
 KV_FILES = [
     ('nftables.j2',       'nftables.nft',  'nftables.nft'),
     ('network.j2',        'network',       'network'),
@@ -42,6 +52,7 @@ LOCAL_FILES = [
 
 
 def get_uploader(secrets, backend):
+    """Return an uploader for backend, warning when it is not configured."""
     uploader = BACKENDS[backend](secrets)
     if not uploader:
         print(f"⚠ {BACKEND_LABELS[backend]} not configured",
@@ -50,6 +61,7 @@ def get_uploader(secrets, backend):
 
 
 def build_context(secrets, router_name, backend):
+    """Build the template context and config URL for a router."""
     if backend == 'gcore':
         url = (secrets.get('gcore') or {}).get('app_url', '').rstrip('/')
         secret_key = 'gcore.app_url'
@@ -73,11 +85,13 @@ def build_context(secrets, router_name, backend):
 
 
 def cmd_list(secrets):
+    """Print the router names from secrets."""
     for name in secrets.get('routers', {}):
         print(f"  {name}")
 
 
 def cmd_render(secrets, env, router_name, backend):
+    """Print the rendered router files without writing them."""
     ctx = build_context(secrets, router_name, backend)
     for tpl_name, out_name, _ in KV_FILES:
         print(f"\033[1;33m═══ {out_name} ═══\033[0m")
@@ -90,6 +104,7 @@ def cmd_render(secrets, env, router_name, backend):
 
 
 def cmd_generate(secrets, env, router_name, backend, upload=False):
+    """Render the router files and optionally upload them to KV."""
     ctx = build_context(secrets, router_name, backend)
     router_dir = OUTPUT_DIR / router_name
     router_dir.mkdir(parents=True, exist_ok=True)
@@ -117,6 +132,7 @@ def cmd_generate(secrets, env, router_name, backend, upload=False):
 
 
 def main():
+    """Parse arguments and run the requested router command."""
     parser = argparse.ArgumentParser(description='Router config generator')
     parser.add_argument('command', choices=['list', 'render', 'generate'],
                         nargs='?', default='generate')

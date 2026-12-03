@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy the Element Call stack (LiveKit and JWT service) on a rootless Podman host."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -13,10 +15,12 @@ DEFAULT_JWT_PORT = 18082
 
 
 def layout_for():
+    """Return the rootless layout for this service."""
     return RootlessLayout.for_service(BASE.name)
 
 
 def build_context(secrets, instance_name=None):
+    """Build the template context for Element Call."""
     layout = layout_for()
     livekit = secrets.get('livekit', {})
     missing = [
@@ -40,6 +44,7 @@ def build_context(secrets, instance_name=None):
 
 
 def make_files(secrets, instance_name=None):
+    """Return the files to render and deploy."""
     layout = layout_for()
     return [
         ('element-call.yml.j2', f'{TRAEFIK_DYNAMIC}/element-call.yml',
@@ -57,6 +62,7 @@ def make_files(secrets, instance_name=None):
 
 
 def make_setup_dirs(secrets, instance_name=None):
+    """Return the directories to create before deploying."""
     layout = layout_for()
     return layout.dirs() + [
         (REMOTE_BASE, layout.opts('0755')),
@@ -66,10 +72,12 @@ def make_setup_dirs(secrets, instance_name=None):
 
 
 def pre_deploy(secrets, instance_name=None):
+    """Return the shell command that prepares the host."""
     return layout_for().prepare_cmd(ensure_data=False)
 
 
 def restart_cmd(secrets, instance_name=None):
+    """Return the command that restarts the service units."""
     units = (
         'element-call-pod.service matrix-hairpin-proxy.service '
         'livekit.service lk-jwt.service'

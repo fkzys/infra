@@ -9,11 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-
-# ═══════════════════════════════════════════════════
 # lib/jinja.py
-# ═══════════════════════════════════════════════════
-
 
 class TestJinja:
     def test_renders_variables(self, tmp_path):
@@ -71,11 +67,7 @@ class TestJinja:
         assert "x:" in result
         assert "http://1.2.3.4:80" in result
 
-
-# ═══════════════════════════════════════════════════
 # lib/sops.py
-# ═══════════════════════════════════════════════════
-
 
 class TestSops:
     @patch("subprocess.run")
@@ -116,11 +108,7 @@ class TestSops:
         with pytest.raises(SystemExit):
             decrypt_sops(Path("/fake/secrets.enc.yaml"))
 
-
-# ═══════════════════════════════════════════════════
 # lib/remote.py
-# ═══════════════════════════════════════════════════
-
 
 class TestRemote:
     @pytest.fixture(autouse=True)
@@ -297,11 +285,7 @@ class TestRemote:
         assert call_kw.kwargs["input"] == "secret_data"
         assert call_kw.kwargs["check"] is True
 
-
-# ═══════════════════════════════════════════════════
 # lib/cloudflare.py
-# ═══════════════════════════════════════════════════
-
 
 class TestCloudflare:
     def test_create_uploader_valid(self):
@@ -435,11 +419,7 @@ class TestCloudflare:
         assert deleted == ["pfx/a", "pfx/b"]
         assert mock_del.call_count == 2
 
-
-# ═══════════════════════════════════════════════════
 # lib/gcore.py
-# ═══════════════════════════════════════════════════
-
 
 class TestGcore:
     def test_create_uploader_valid(self):
@@ -584,11 +564,7 @@ class TestGcore:
         assert [op["key"] for op in ops] == ["pfx/a", "pfx/b"]
         assert all(op["op"] == "del_key" for op in ops)
 
-
-# ═══════════════════════════════════════════════════
 # lib/deploy.py
-# ═══════════════════════════════════════════════════
-
 
 class TestDeployHelpers:
     def test_resolve_target(self):
@@ -634,7 +610,7 @@ class TestServiceDeployer:
         }
         return ServiceDeployer(config)
 
-    # ── _parse_file_entry ──
+    # _parse_file_entry()
 
     def test_parse_two_element_entry(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -681,7 +657,7 @@ class TestServiceDeployer:
         )
         assert d._iter_symlinks({}, "foo") == [("/etc/foo.service", "/dev/null")]
 
-    # ── _parse_dir_entry / _flatten_dirs ──
+    # _parse_dir_entry() / _flatten_dirs()
 
     def test_parse_dir_entry_tuple(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -704,7 +680,7 @@ class TestServiceDeployer:
         )
         assert items == [("/opt/a", {}), ("/opt/b", {"mode": "0700"})]
 
-    # ── _build_context ──
+    # _build_context()
 
     def test_context_single_instance(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -746,7 +722,7 @@ class TestServiceDeployer:
         )
         assert d._build_context({}, "x") == {"custom": True, "inst": "x"}
 
-    # ── _get_host_ref ──
+    # _get_host_ref()
 
     def test_host_ref_single(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -757,7 +733,7 @@ class TestServiceDeployer:
         secrets = {"instances": {"i1": {"host": "srv2"}}}
         assert d._get_host_ref(secrets, "i1") == "srv2"
 
-    # ── render ──
+    # render()
 
     def test_render_single(self, tmp_path, capsys):
         (tmp_path / "app.conf.j2").write_text("host={{ host }}\npass={{ db_pass }}\n")
@@ -808,7 +784,7 @@ class TestServiceDeployer:
         out = capsys.readouterr().out
         assert "/etc/systemd/user/foo.service -> /dev/null" in out
 
-    # ── deploy ──
+    # deploy()
 
     @patch("lib.deploy.rsync_file", return_value=True)
     @patch("lib.deploy._apply_opts")
@@ -1032,7 +1008,7 @@ class TestServiceDeployer:
         restart_calls = [c for c in mock_ssh.call_args_list if "restart app" in str(c)]
         assert len(restart_calls) == 1
 
-    # ── callable files/setup_dirs ──
+    # callable files/setup_dirs
 
     def test_render_callable_files(self, tmp_path, capsys):
         (tmp_path / "app.conf.j2").write_text("name={{ instance_name }}\n")

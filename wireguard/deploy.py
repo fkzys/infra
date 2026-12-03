@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy WireGuard configuration to a remote host."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

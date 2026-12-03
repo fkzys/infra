@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy sing-box relay instances on a rootless Podman host."""
+
 import shlex
 import sys
 from pathlib import Path

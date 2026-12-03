@@ -1,9 +1,14 @@
+"""Cloudflare Workers KV uploader."""
+
 import sys
 import requests
 
 
 class CFKVUploader:
+    """Client for uploading, listing, and deleting values in Workers KV."""
+
     def __init__(self, account_id, api_token, namespace_id, worker_domain):
+        """Store the API credentials and public worker URL."""
         self.base_url = (
             f"https://api.cloudflare.com/client/v4/accounts"
             f"/{account_id}/storage/kv/namespaces/{namespace_id}"
@@ -12,6 +17,7 @@ class CFKVUploader:
         self.worker_domain = worker_domain.rstrip('/')
 
     def upload(self, key, content):
+        """Upload content under key and return its public URL."""
         response = requests.put(
             f"{self.base_url}/values/{key}",
             headers={**self.headers, "Content-Type": "text/plain"},
@@ -24,11 +30,13 @@ class CFKVUploader:
         return f"https://{self.worker_domain}/{key}"
 
     def delete(self, key):
+        """Delete a single key."""
         requests.delete(
             f"{self.base_url}/values/{key}", headers=self.headers
         ).raise_for_status()
 
     def list_keys(self, prefix='', cursor=None):
+        """Fetch one page of keys and return (keys, next cursor)."""
         params = {}
         if prefix:
             params['prefix'] = prefix
@@ -42,6 +50,7 @@ class CFKVUploader:
         return data.get('result', []), data.get('result_info', {}).get('cursor', '')
 
     def list_all_keys(self, prefix=''):
+        """Fetch every key, optionally filtered by prefix."""
         all_keys = []
         cursor = None
         while True:
@@ -52,6 +61,7 @@ class CFKVUploader:
         return all_keys
 
     def delete_by_prefix(self, prefix):
+        """Delete all keys with prefix and return their names."""
         keys = self.list_all_keys(prefix=prefix)
         deleted = []
         for key_info in keys:
@@ -62,6 +72,7 @@ class CFKVUploader:
 
 
 def create_uploader(secrets):
+    """Build an uploader from secrets, or None when it is not configured."""
     cf = secrets.get('cloudflare', {})
     required = [cf.get('account_id'), cf.get('api_token'),
                 cf.get('kv_namespace_id'), cf.get('worker_domain')]

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy the metrics stack on a rootless Podman host."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -11,14 +13,17 @@ DEFAULT_GRAFANA_PORT = 13000
 
 
 def layout_for():
+    """Return the rootless layout for this service."""
     return RootlessLayout.for_service(BASE.name)
 
 
 def grafana_port(instance):
+    """Return the Grafana port for an instance."""
     return instance.get('grafana_port', DEFAULT_GRAFANA_PORT)
 
 
 def build_context(secrets, instance_name):
+    """Build the template context for a metrics instance."""
     layout = layout_for()
     instance = secrets['instances'][instance_name]
     return {
@@ -32,6 +37,7 @@ def build_context(secrets, instance_name):
 
 
 def make_files(secrets, instance_name):
+    """Return the files to render and deploy."""
     layout = layout_for()
     return [
         ('metrics.pod.j2', layout.quadlet('metrics.pod'),

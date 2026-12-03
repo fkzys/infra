@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy OpenCloud and Radicale on a rootless Podman host."""
+
 import shlex
 import sys
 from pathlib import Path
