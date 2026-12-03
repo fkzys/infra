@@ -108,7 +108,7 @@ The actual check is OpenID userinfo at `https://<server_name>/_matrix/federation
 
 Rootful Traefik published host `:443` directly, so lk-jwt's discovery request reached it.\
 Rootless Traefik publishes `:8443`; host `:443` is only a firewalld forward for external ingress, and a connection originating from the rootless pasta pod does not reliably traverse that forward.\
-The pod maps both the homeserver name and `livekit.rtc_domain` to pod loopback, and `matrix-hairpin-proxy` forwards pod `:443` to rootless Traefik on host loopback `:8443`.\
+The pod maps both the homeserver name and `livekit.rtc_domain` to pod loopback, and `matrix-hairpin-proxy` forwards pod `:443` to rootless Traefik on host loopback `:8443`.
 
 ## news_bot
 

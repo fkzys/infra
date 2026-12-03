@@ -42,20 +42,20 @@ All templated, versioned and deployed over SSH or distributed via Gcore Edge Sto
 
 | Service | What |
 |---|---|
-| `system` | Base OS hardening: sshd, sysctl, systemd-networkd, maintenance timers (btrfs scrub, paccache, sysctl reapply) |
+| `system` | Base OS hardening: sshd, sysctl, systemd-networkd; maintenance timers: btrfs scrub, paccache, sysctl reapply |
 | `firewall` | Firewalld zones: public, wireguard, filter-closed, trusted — ports opened per-instance from secrets |
 | `backup` | Restic backups to S3: btrfs snapshots of opencloud, radicale and synapse, backup + prune timers |
-| `certs` | Centralized wildcard TLS certificates (Google Trust Services / Let's Encrypt ACME + Cloudflare DNS challenge via lego) |
-| `traefik` | Reverse proxy, TLS termination |
+| `certs` | Centralized wildcard TLS certificates via Google Trust Services / Let's Encrypt ACME + Cloudflare DNS challenge via lego |
+| `traefik` | Reverse proxy and TLS termination |
 | `synapse` | Matrix homeserver + PostgreSQL |
 | `element` | Element Web + Synapse Admin |
 | `element-call` | Element Call via LiveKit SFU + lk-jwt-service |
-| `opencloud` | OpenCloud (file sync/share) + Radicale (CalDAV/CardDAV) in one pod |
+| `opencloud` | OpenCloud + Radicale |
 | `metrics` | Prometheus + Node Exporter + Grafana |
-| `i2p` | I2P anonymous overlay network (i2pd daemon, native, no container) |
-| `mirotalk` | MiroTalk SFU — WebRTC video conferencing (Podman container) |
-| `news_bot` | Telegram broadcast bot + channel summarizer (rootless Podman pod) |
-| `wireguard` | WireGuard mesh + client tunnels (native, no container) |
+| `i2p` | I2P anonymous overlay network |
+| `mirotalk` | MiroTalk SFU — WebRTC video conferencing  |
+| `news_bot` | Telegram broadcast bot + channel summarizer |
+| `wireguard` | WireGuard mesh + client tunnels |
 | `sing-box` | Proxy server + client/router config generator with Gcore Edge Storage distribution |
 | `router` | OpenWrt router configs: nftables tproxy, network, wireless, firewall, dhcp — distributed via Gcore Edge Storage |
 
@@ -96,9 +96,9 @@ Each service has:
 1. Decrypts secrets with SOPS
 2. Resolves SSH target from `secrets/hosts.enc.yaml`
 3. Renders Jinja2 templates
-4. Syncs files to remote via rsync (checksum-based, idempotent)
-5. Applies file ownership/permissions if specified (`owner`, `mode` in file config)
-6. Restarts systemd units only if something changed (restart command can be a static string or a callable for dynamic commands)
+4. Syncs files to remote via rsync
+5. Applies file ownership/permissions if specified
+6. Restarts systemd units only if something changed
 
 ### Router/client config flow
 
@@ -108,13 +108,13 @@ Each service has:
 sops decrypt -> jinja render -> KV upload -> device wget/curl
 ```
 
-This avoids SSH to constrained devices (OpenWrt routers, phones) while keeping configs versioned and secrets encrypted at rest.
+This avoids SSH to OpenWrt routers and phones while keeping configs versioned and secrets encrypted at rest.
 
 ## Secrets
 
 All secrets are SOPS-encrypted.
 
-SSH connection info (shared by all services) is stored at:
+SSH connection info is stored at:
 ```bash
 sops secrets/hosts.enc.yaml
 ```
@@ -126,14 +126,14 @@ And service secrets are stored at:
 
 ## Prerequisites
 
-- Python 3.10+
-- `pip install jinja2 pyyaml requests`
-- [SOPS](https://github.com/getsops/sops) configured with your age key
+- Python
+- `jinja2, pyyaml, requests`
+- [SOPS](https://github.com/getsops/sops)
 - SSH access to target hosts
 - rsync
-- [lego](https://github.com/go-acme/lego) (for `certs/`)
-- [dnsproxy](https://github.com/AdguardTeam/dnsproxy) (for `certs/`)
-- [restic](https://restic.net/) (on hosts running `backup/`)
+- [lego](https://github.com/go-acme/lego)
+- [dnsproxy](https://github.com/AdguardTeam/dnsproxy)
+- [restic](https://restic.net/)
 
 ## License
 
