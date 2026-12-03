@@ -1,6 +1,6 @@
 [Unit]
 Description=Fetch Telegram channels, summarise with an LLM, publish to the bot (%i h window)
-After=network.target 1-news_bot.service
+After=network.target 1-news_bot.service sing-box.service
 Wants=1-news_bot.service
 
 [Container]

@@ -1,6 +1,6 @@
 [Unit]
 Description=News bot (Telegram broadcast daemon)
-After=network.target
+After=network.target sing-box.service
 
 [Container]
 Image={{ image | default('ghcr.io/fkzys/news_bot:latest', true) }}
