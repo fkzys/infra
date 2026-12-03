@@ -92,6 +92,20 @@ def filter_users(secrets, user_names=None, user_type=None):
     return users
 
 
+def format_user_label(username, token, show_id='short'):
+    """Build a '[name] (id)' label for a user/token pair.
+
+    Args:
+        username: display name
+        token: user token, or None
+        show_id: 'short' (first 6 chars), 'full', or 'none'
+    """
+    if show_id == 'none' or not token:
+        return f"[{username}]"
+    shown = token if show_id == 'full' else token[:6]
+    return f"[{username}] ({shown})"
+
+
 # --- URLs persistence with merge ---
 
 def load_existing_urls():
@@ -179,7 +193,7 @@ def cmd_list_kv(secrets, args):
         print("No keys found in KV")
         return
 
-    print(f"Keys in KV ({len(keys)} total):\n")
+    print(f"{len(keys)} total keys:\n")
 
     grouped = {}
     for key_info in keys:
@@ -187,12 +201,23 @@ def cmd_list_kv(secrets, args):
         parts = key_name.split('/', 1)
         grouped.setdefault(parts[0], []).append(parts[1] if len(parts) > 1 else '')
 
+    show_id = 'full' if args.full_id else 'short' if args.short_id else 'none'
+
+    entries = []
     for token_prefix, files in grouped.items():
         username = token_map.get(token_prefix, '???')
-        print(f"  [{username}] ({token_prefix[:12]}...)")
-        for f in sorted(files):
-            print(f"    └── {f}")
-        print()
+        entries.append((username, token_prefix, sorted(files)))
+    entries.sort(key=lambda entry: entry[0].lower())
+
+    print("kv")
+    for i, (username, token_prefix, files) in enumerate(entries):
+        is_last_user = i == len(entries) - 1
+        branch = '└──' if is_last_user else '├──'
+        print(f"{branch} {format_user_label(username, token_prefix, show_id)}")
+        child_indent = '    ' if is_last_user else '│   '
+        for j, f in enumerate(files):
+            file_branch = '└──' if j == len(files) - 1 else '├──'
+            print(f"{child_indent}{file_branch} {f}")
 
 
 def cmd_revoke(secrets, args):
@@ -245,6 +270,43 @@ def cmd_purge_kv(secrets, args):
         uploader.delete(key_info['name'])
         print(f"  ✗ Deleted: {key_info['name']}")
     print(f"\n✓ Purged {len(keys)} key(s) from KV")
+
+
+# --- Users ---
+
+def cmd_list_users(secrets, args):
+    users = secrets.get('users', [])
+    if not users:
+        print("No users found in secrets")
+        return
+    users = sorted(users, key=lambda u: u['name'].lower())
+
+    kv_tokens = None
+    if args.kv:
+        uploader = get_uploader(secrets, args.backend)
+        if not uploader:
+            sys.exit(1)
+        kv_tokens = {
+            key_info['name'].split('/', 1)[0]
+            for key_info in uploader.list_all_keys()
+        }
+
+    print(f"Users ({len(users)} total):\n")
+    if kv_tokens is None:
+        for user in users:
+            print(f"  {format_user_label(user['name'], user.get('token'))}")
+        print()
+        return
+
+    groups = (
+        ('In KV', [u for u in users if u.get('token') in kv_tokens]),
+        ('Not in KV', [u for u in users if u.get('token') not in kv_tokens]),
+    )
+    for title, group in groups:
+        print(f"{title} ({len(group)}):")
+        for user in group:
+            print(f"  {format_user_label(user['name'], user.get('token'))}")
+        print()
 
 
 # --- Config generation ---
@@ -378,6 +440,12 @@ def cmd_kv_purge(args):
     cmd_purge_kv(secrets, args)
 
 
+def cmd_users(args):
+    """Handle 'users' subcommand."""
+    secrets = decrypt_sops(SECRETS_FILE)
+    cmd_list_users(secrets, args)
+
+
 def add_backend_arg(parser):
     parser.add_argument(
         '--backend',
@@ -429,10 +497,27 @@ def main():
                        help='Token byte length (default: 24)')
     p_tok.set_defaults(func=cmd_gen_token)
 
+    # -- users --
+    p_users = sub.add_parser('users', help='List users from secrets',
+                             formatter_class=argparse.RawDescriptionHelpFormatter,
+                             epilog="""examples:
+  python generate.py users                   List all users
+  python generate.py users --kv              Also check which users exist in KV
+  python generate.py users --kv --backend cloudflare""")
+    p_users.add_argument('--kv', action='store_true',
+                         help='Check whether each user has configs in KV')
+    add_backend_arg(p_users)
+    p_users.set_defaults(func=cmd_users)
+
     # -- kv-list --
     p_kv_list = sub.add_parser('kv-list', help='List all keys in KV store')
     p_kv_list.add_argument('--prefix',
                            help='Filter keys by prefix')
+    id_group = p_kv_list.add_mutually_exclusive_group()
+    id_group.add_argument('--short-id', action='store_true',
+                          help='Show first 6 characters of user tokens')
+    id_group.add_argument('--full-id', action='store_true',
+                          help='Show full user tokens (default: hide tokens)')
     add_backend_arg(p_kv_list)
     p_kv_list.set_defaults(func=cmd_kv_list)
 
