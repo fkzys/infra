@@ -20,6 +20,7 @@ Usage:
     python deploy.py distribute [HOST]
     python deploy.py renew [--ca NAME|URL] [--resolver NAME|URL|ADDR | --no-doh]
 """
+
 import os
 import sys
 import subprocess
@@ -106,6 +107,7 @@ def start_doh_proxy(upstream: str) -> subprocess.Popen:
 
 
 def stop_doh_proxy(proc: subprocess.Popen):
+    """Stop the local DNS proxy and wait for it to exit."""
     proc.send_signal(signal.SIGTERM)
     proc.wait(timeout=5)
 
@@ -318,6 +320,7 @@ def status(secrets: dict, test: bool = False):
 
 
 def main():
+    """Parse arguments and run the requested certificate command."""
     parser = argparse.ArgumentParser(
         description="Wildcard certificate management",
         formatter_class=argparse.RawTextHelpFormatter,

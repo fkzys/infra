@@ -1,3 +1,5 @@
+"""SOPS secrets decryption helper."""
+
 import subprocess
 import sys
 from pathlib import Path
@@ -5,6 +7,7 @@ import yaml
 
 
 def decrypt_sops(file_path: Path) -> dict:
+    """Decrypt a SOPS YAML file and return its parsed contents."""
     try:
         result = subprocess.run(
             ['sops', '-d', str(file_path)],

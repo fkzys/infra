@@ -1,3 +1,5 @@
+"""SSH and rsync helpers for remote deployment."""
+
 import os
 import shlex
 import subprocess
@@ -11,10 +13,11 @@ _SOCK_DIR = (Path(_runtime_dir) if _runtime_dir else Path.home() / ".ssh") / "in
 
 
 class RemoteError(RuntimeError):
-    pass
+    """Raised when a remote read fails."""
 
 
 def _ssh_opts(port: int) -> list[str]:
+    """Return SSH options that share a persistent control socket."""
     _SOCK_DIR.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _SOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     if _SOCK_DIR.stat().st_mode & 0o077:
@@ -33,6 +36,7 @@ def _ssh_rsync_cmd(port: int) -> str:
 
 
 def ssh_run(target: str, cmd: str, port: int = 22) -> None:
+    """Run a shell command on the remote host."""
     result = subprocess.run(
         ['ssh', *_ssh_opts(port), target, cmd],
         capture_output=True, text=True
@@ -43,6 +47,7 @@ def ssh_run(target: str, cmd: str, port: int = 22) -> None:
 
 
 def ssh_read_file(target: str, path: str, port: int = 22) -> str:
+    """Read a remote file's contents."""
     result = subprocess.run(
         ['ssh', *_ssh_opts(port), target, f'cat {path} 2>/dev/null || true'],
         capture_output=True, text=True
@@ -53,6 +58,7 @@ def ssh_read_file(target: str, path: str, port: int = 22) -> str:
 
 
 def ssh_readlink(target: str, path: str, port: int = 22) -> str:
+    """Read a remote symlink target."""
     result = subprocess.run(
         ['ssh', *_ssh_opts(port), target,
          f'readlink -- {shlex.quote(path)} 2>/dev/null || true'],
@@ -64,6 +70,7 @@ def ssh_readlink(target: str, path: str, port: int = 22) -> str:
 
 
 def rsync_file(local: Path, target: str, remote: str, port: int = 22) -> bool:
+    """Sync a local file to the host and return True when it changed."""
     result = subprocess.run(
         ['rsync', '-az', '--checksum', '--itemize-changes',
          '-e', _ssh_rsync_cmd(port),
@@ -84,6 +91,7 @@ def rsync_file(local: Path, target: str, remote: str, port: int = 22) -> bool:
 
 
 def write_secret_remote(target: str, content: str, path: str, port: int = 22) -> None:
+    """Write secret content with mode 0600 on the host."""
     subprocess.run(
         ['ssh', *_ssh_opts(port), target, f'cat > {path} && chmod 600 {path}'],
         input=content, text=True, check=True

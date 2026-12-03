@@ -1,3 +1,5 @@
+"""Tests for lib/wlb.py — whitelist-bypass config resolution and validation."""
+
 import sys
 from pathlib import Path
 

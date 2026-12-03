@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy base system configuration: SSH, sysctl, journald, shell, and timers."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))

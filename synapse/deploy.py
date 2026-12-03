@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy Synapse and PostgreSQL on a rootless Podman host."""
+
 import shlex
 import sys
 from pathlib import Path

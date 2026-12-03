@@ -1,3 +1,5 @@
+"""Generic service deployer: render templates, sync files, and manage remote units."""
+
 import argparse
 import shlex
 import subprocess
@@ -14,10 +16,12 @@ TRAEFIK_DYNAMIC = '/etc/traefik/dynamic'
 
 
 def load_hosts() -> dict:
+    """Load and decrypt the hosts file."""
     return decrypt_sops(HOSTS_FILE)
 
 
 def resolve_target(hosts: dict, host_ref: str) -> tuple[str, int]:
+    """Resolve a host reference to (user@address, port)."""
     if host_ref not in hosts:
         print(f"Host '{host_ref}' not found in hosts.enc.yaml", file=sys.stderr)
         print(f"Available: {', '.join(hosts.keys())}", file=sys.stderr)
@@ -29,6 +33,7 @@ def resolve_target(hosts: dict, host_ref: str) -> tuple[str, int]:
 
 
 def _fmt_opts(opts: dict) -> str:
+    """Format owner/mode options for display."""
     if not opts:
         return ''
     parts = []
@@ -40,6 +45,7 @@ def _fmt_opts(opts: dict) -> str:
 
 
 def _apply_opts(opts: dict, rp: str, target: str, port: int):
+    """Apply owner/mode options to a remote path."""
     if not opts:
         return
     cmds = []
@@ -52,7 +58,10 @@ def _apply_opts(opts: dict, rp: str, target: str, port: int):
 
 
 class ServiceDeployer:
+    """Render and deploy templated files to a remote host."""
+
     def __init__(self, config: dict):
+        """Store the service deploy configuration."""
         self.files = config['files']
         self.symlinks = config.get('symlinks', [])
         self.setup_dirs = config.get('setup_dirs', [])
@@ -66,18 +75,22 @@ class ServiceDeployer:
         self.instances_key = config.get('instances_key', 'instances')
 
     def _get_env(self):
+        """Create a Jinja2 environment rooted at the service templates."""
         return create_jinja_env(self.templates_dir)
 
     def _get_host_ref(self, secrets, instance_name=None):
+        """Return the host reference for an instance."""
         if self.multi_instance:
             return secrets[self.instances_key][instance_name]['host']
         return secrets['host']
 
     def _get_target(self, hosts, secrets, instance_name=None):
+        """Resolve the SSH target and port for an instance."""
         host_ref = self._get_host_ref(secrets, instance_name)
         return resolve_target(hosts, host_ref)
 
     def _build_context(self, secrets, instance_name=None):
+        """Build the template context for an instance."""
         if self.context_builder:
             return self.context_builder(secrets, instance_name)
         if self.multi_instance:
@@ -89,6 +102,7 @@ class ServiceDeployer:
         return secrets
 
     def _parse_file_entry(self, entry, secrets):
+        """Expand callable entries in a file spec."""
         tpl = entry[0]
         remote_path = entry[1]
         opts = entry[2] if len(entry) == 3 else {}
@@ -97,6 +111,7 @@ class ServiceDeployer:
         return tpl, remote_path, opts
 
     def _parse_symlink_entry(self, entry, secrets):
+        """Expand callable entries in a symlink spec."""
         link, link_target = entry[0], entry[1]
         if callable(link):
             link = link(secrets)
@@ -105,11 +120,13 @@ class ServiceDeployer:
         return link, link_target
 
     def _iter_symlinks(self, secrets, instance_name=None):
+        """Return normalized symlink entries."""
         entries = self.symlinks(secrets, instance_name) if callable(self.symlinks) else self.symlinks
         return [self._parse_symlink_entry(entry, secrets) for entry in entries]
 
     @staticmethod
     def _print_unreachable(exc):
+        """Print a consistent unreachable-host error."""
         detail = str(exc)
         if '\n' in detail:
             print(f"\033[1;35munreachable\033[0m:", file=sys.stderr)
@@ -118,6 +135,7 @@ class ServiceDeployer:
             print(f"\033[1;35munreachable\033[0m: {detail}", file=sys.stderr)
 
     def _parse_dir_entry(self, entry, secrets, instance_name=None):
+        """Expand a directory spec into (path, options)."""
         if isinstance(entry, tuple):
             d, opts = entry[0], entry[1] if len(entry) > 1 else {}
         else:
@@ -127,6 +145,7 @@ class ServiceDeployer:
         return d, opts
 
     def _flatten_dirs(self, entries, secrets, instance_name=None):
+        """Flatten nested directory spec lists."""
         items = []
         for entry in entries:
             if isinstance(entry, list):
@@ -136,6 +155,7 @@ class ServiceDeployer:
         return items
 
     def render(self, secrets, env, instance_name=None):
+        """Print rendered files and symlinks without touching the host."""
         ctx = self._build_context(secrets, instance_name)
         label = instance_name or self._get_host_ref(secrets)
         print(f"\033[1;36m── {label} ──\033[0m")
@@ -151,6 +171,7 @@ class ServiceDeployer:
             print()
 
     def diff(self, hosts, secrets, env, instance_name=None) -> bool:
+        """Compare rendered files with the host; return False when unreachable."""
         ctx = self._build_context(secrets, instance_name)
         target, port = self._get_target(hosts, secrets, instance_name)
         label = instance_name or self._get_host_ref(secrets)
@@ -193,6 +214,7 @@ class ServiceDeployer:
 
     def deploy(self, hosts, secrets, env, instance_name=None, no_restart=False,
                force_restart=False):
+        """Deploy files, symlinks, hooks, and restart units on the host."""
         ctx = self._build_context(secrets, instance_name)
         target, port = self._get_target(hosts, secrets, instance_name)
         label = instance_name or self._get_host_ref(secrets)
@@ -258,6 +280,7 @@ class ServiceDeployer:
         print(f"\033[0;32m✓\033[0m {label} done\n")
 
     def run_cli(self):
+        """Run the list/render/diff/deploy command-line interface."""
         parser = argparse.ArgumentParser()
         parser.add_argument('command', choices=['list', 'render', 'diff', 'deploy'])
         parser.add_argument('instance', nargs='*')

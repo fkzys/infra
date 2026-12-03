@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Deploy i2pd configuration to a remote host."""
+
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -7,6 +9,7 @@ from lib.deploy import ServiceDeployer
 BASE = Path(__file__).parent
 
 def build_context(secrets, instance_name):
+    """Build the template context for an i2pd instance."""
     instance = secrets['instances'][instance_name]
     port = instance.get('port') or secrets['common']['port']
 

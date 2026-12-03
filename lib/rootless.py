@@ -1,3 +1,5 @@
+"""Rootless Podman/Quadlet layout and user setup helpers."""
+
 from dataclasses import dataclass
 import shlex
 
@@ -10,6 +12,8 @@ TLS_DIR = '/opt/podman/tls'
 
 @dataclass(frozen=True)
 class RootlessLayout:
+    """Paths and shell commands for a rootless Podman service user."""
+
     user: str
     home: str
 
@@ -20,49 +24,62 @@ class RootlessLayout:
 
     @property
     def owner(self) -> str:
+        """Return the user:group owner string."""
         return f'{self.user}:{self.user}'
 
     @property
     def root_owner(self) -> str:
+        """Return the root:user owner string."""
         return f'root:{self.user}'
 
     @property
     def pasta_network(self) -> str:
+        """Return the pasta network option for rootless containers."""
         return f'pasta:--map-host-loopback,{MAP_HOST_LOOPBACK}'
 
     @property
     def data_dir(self) -> str:
+        """Return the writable service data directory."""
         return f'{self.home}/podman'
 
     @property
     def config_dir(self) -> str:
+        """Return the read-only service config directory."""
         return f'{self.data_dir}/config'
 
     @property
     def state_dir(self) -> str:
+        """Return the service state directory."""
         return f'{self.data_dir}/state'
 
     @property
     def quadlet_dir(self) -> str:
+        """Return the user's Quadlet unit directory."""
         return f'{self.home}/.config/containers/systemd'
 
     @property
     def user_unit_dir(self) -> str:
+        """Return the user's systemd user unit directory."""
         return f'{self.home}/.config/systemd/user'
 
     def quadlet(self, name: str) -> str:
+        """Return the path of a Quadlet unit."""
         return f'{self.quadlet_dir}/{name}'
 
     def user_unit(self, name: str) -> str:
+        """Return the path of a systemd user unit."""
         return f'{self.user_unit_dir}/{name}'
 
     def config(self, name: str) -> str:
+        """Return the path of a service config file."""
         return f'{self.config_dir}/{name}'
 
     def state(self, name: str) -> str:
+        """Return the path of a service state file."""
         return f'{self.state_dir}/{name}'
 
     def as_context(self) -> dict:
+        """Return the layout as template context."""
         return {
             'user': self.user,
             'home': self.home,
@@ -77,10 +94,12 @@ class RootlessLayout:
         }
 
     def opts(self, mode: str) -> dict:
+        """Return owner/mode options for a file."""
         return {'owner': self.owner, 'mode': mode}
 
     def dirs(self, *, data_mode: str = '0700', config_mode: str = '0700',
              state_mode: str = '0700') -> list:
+        """Return the standard rootless directory specs."""
         own = {'owner': self.owner, 'mode': '0755'}
         return [
             (self.data_dir, {'owner': self.owner, 'mode': data_mode}),
@@ -95,6 +114,7 @@ class RootlessLayout:
         ]
 
     def runuser(self, cmd: str) -> str:
+        """Run a command as the rootless user with its XDG environment."""
         u = shlex.quote(self.user)
         home = shlex.quote(self.home)
         return (
@@ -130,12 +150,14 @@ class RootlessLayout:
         return ' && '.join(parts)
 
     def prepare_cmd(self, subuid_size: int = 65536, ensure_data: bool = True) -> str:
+        """Prepare the user, subuid/subgid ranges, and data directories."""
         cmd = self._ensure_user_cmd(subuid_size)
         if ensure_data:
             cmd += self._ensure_data_cmd()
         return cmd
 
     def _ensure_user_cmd(self, subuid_size: int) -> str:
+        """Shell fragment that creates the user and enables lingering."""
         u = shlex.quote(self.user)
         h = shlex.quote(self.home)
         return (
@@ -173,6 +195,7 @@ class RootlessLayout:
         )
 
     def _ensure_data_cmd(self) -> str:
+        """Shell fragment that creates the btrfs data subvolume."""
         parent = shlex.quote(self.home)
         data = shlex.quote(self.data_dir)
         # A nested subvolume is excluded from parent snapshots, so service data
