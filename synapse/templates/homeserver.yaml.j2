@@ -41,6 +41,7 @@ experimental_features:
   msc4512_enabled: true
 
 matrix_rtc:
+  advertise_msc4195_stable: true
   transports:
     - type: "livekit"
       url: "wss://{{ synapse.matrix_rtc_domain }}/livekit/sfu"
