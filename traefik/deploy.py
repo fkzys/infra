@@ -60,6 +60,7 @@ def restart_cmd(secrets, instance_name):
 
 
 deployer = ServiceDeployer({
+    'rootless': layout_for(),
     'templates_dir': BASE / 'templates',
     'secrets_file': BASE / 'secrets' / 'secrets.enc.yaml',
     'multi_instance': True,

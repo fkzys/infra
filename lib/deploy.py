@@ -66,6 +66,7 @@ class ServiceDeployer:
         self.symlinks = config.get('symlinks', [])
         self.setup_dirs = config.get('setup_dirs', [])
         self.restart_cmd = config.get('restart_cmd')
+        self.rootless = config.get('rootless')
         self.secrets_hooks = config.get('secrets_hooks', [])
         self.pre_deploy = config.get('pre_deploy')
         self.context_builder = config.get('context_builder')
@@ -123,6 +124,114 @@ class ServiceDeployer:
         """Return normalized symlink entries."""
         entries = self.symlinks(secrets, instance_name) if callable(self.symlinks) else self.symlinks
         return [self._parse_symlink_entry(entry, secrets) for entry in entries]
+
+    UNIT_SUFFIXES = ('.container',)
+    SYSTEMD_UNIT_SUFFIXES = (
+        '.service', '.socket', '.timer', '.path', '.mount', '.automount',
+        '.slice', '.target', '.container', '.pod', '.network', '.volume',
+        '.image', '.build', '.kube',
+    )
+
+    def _iter_units(self, secrets, env, instance_name=None):
+        """Yield (remote path, rendered text) for rendered container units."""
+        ctx = self._build_context(secrets, instance_name)
+        files = self.files(secrets, instance_name) if callable(self.files) else self.files
+        for entry in files:
+            tpl, rp, _ = self._parse_file_entry(entry, secrets)
+            if not rp.endswith(self.UNIT_SUFFIXES):
+                continue
+            yield rp, env.get_template(tpl).render(**ctx)
+
+    @staticmethod
+    def _extract_images(rendered):
+        """Return pullable Image= references from the [Container] section."""
+        images = []
+        section = None
+        for line in rendered.splitlines():
+            line = line.strip()
+            if line.startswith('[') and line.endswith(']'):
+                section = line[1:-1].strip()
+                continue
+            if section != 'Container':
+                continue
+            key, sep, value = line.partition('=')
+            if not sep or key.strip() != 'Image':
+                continue
+            image = value.strip().strip('"\'')
+            if (not image or '%' in image
+                    or image.endswith(('.image', '.build'))):
+                continue
+            if image not in images:
+                images.append(image)
+        return images
+
+    def _is_rootless_path(self, path):
+        """Return True when a remote path belongs to the rootless user."""
+        if not self.rootless:
+            return False
+        return path == self.rootless.home or path.startswith(f'{self.rootless.home}/')
+
+    def _collect_images(self, secrets, env, instance_name=None):
+        """Collect declared images split by the identity that must pull them."""
+        rootless, rootful = [], []
+        for path, rendered in self._iter_units(secrets, env, instance_name):
+            bucket = rootless if self._is_rootless_path(path) else rootful
+            for image in self._extract_images(rendered):
+                if image not in bucket:
+                    bucket.append(image)
+        return rootless, rootful
+
+    def _pull_images(self, target, port, secrets, env, instance_name=None):
+        """Pull declared images without touching files or restarts."""
+        rootless, rootful = self._collect_images(secrets, env, instance_name)
+        if not rootless and not rootful:
+            print("  \033[1;33m→\033[0m no container images to pull")
+            return
+        if rootless:
+            refs = ' '.join(shlex.quote(image) for image in rootless)
+            ssh_run(target, self.rootless.runuser(f'podman pull {refs}'), port)
+            print(f"  \033[0;32m✓\033[0m pulled {len(rootless)} image(s) as {self.rootless.user}")
+        if rootful:
+            refs = ' '.join(shlex.quote(image) for image in rootful)
+            ssh_run(target, f'podman pull {refs}', port)
+            print(f"  \033[0;32m✓\033[0m pulled {len(rootful)} image(s) as root")
+
+    def pull(self, hosts, secrets, env, instance_name=None):
+        """Pull images declared by this service's rendered container units."""
+        target, port = self._get_target(hosts, secrets, instance_name)
+        label = instance_name or self._get_host_ref(secrets)
+        print(f"\033[1;36m── {label} ({target}) ──\033[0m")
+        self._pull_images(target, port, secrets, env, instance_name)
+
+    def _needs_rootful_reload(self, secrets, instance_name=None):
+        """Return True when a rootful systemd unit is deployed."""
+        if not self.rootless:
+            return True
+        files = self.files(secrets, instance_name) if callable(self.files) else self.files
+        paths = [self._parse_file_entry(entry, secrets)[1] for entry in files]
+        paths += [link for link, _ in self._iter_symlinks(secrets, instance_name)]
+        return any(
+            not self._is_rootless_path(path)
+            and not path.startswith('/etc/systemd/user/')
+            and path.endswith(self.SYSTEMD_UNIT_SUFFIXES)
+            for path in paths
+        )
+
+    def _reload_daemon(self, target, port, secrets, instance_name=None):
+        """Reload unit definitions for this service's systemd scopes."""
+        if self.rootless:
+            ssh_run(target, self.rootless.runuser('systemctl --user daemon-reload'), port)
+            print(f"  \033[0;32m✓\033[0m systemctl --user daemon-reload ({self.rootless.user})")
+        if self._needs_rootful_reload(secrets, instance_name):
+            ssh_run(target, 'systemctl daemon-reload', port)
+            print("  \033[0;32m✓\033[0m systemctl daemon-reload")
+
+    def reload(self, hosts, secrets, instance_name=None):
+        """Run daemon-reload without touching files or restarts."""
+        target, port = self._get_target(hosts, secrets, instance_name)
+        label = instance_name or self._get_host_ref(secrets)
+        print(f"\033[1;36m── {label} ({target}) ──\033[0m")
+        self._reload_daemon(target, port, secrets, instance_name)
 
     @staticmethod
     def _print_unreachable(exc):
@@ -213,7 +322,7 @@ class ServiceDeployer:
         return True
 
     def deploy(self, hosts, secrets, env, instance_name=None, no_restart=False,
-               force_restart=False):
+               force_restart=False, pull=False, reload=False):
         """Deploy files, symlinks, hooks, and restart units on the host."""
         ctx = self._build_context(secrets, instance_name)
         target, port = self._get_target(hosts, secrets, instance_name)
@@ -266,6 +375,12 @@ class ServiceDeployer:
         for hook in self.secrets_hooks:
             hook(secrets, target, port)
 
+        if pull:
+            self._pull_images(target, port, secrets, env, instance_name)
+
+        if reload:
+            self._reload_daemon(target, port, secrets, instance_name)
+
         if not no_restart and self.restart_cmd and (changed or force_restart):
             if callable(self.restart_cmd):
                 cmd = self.restart_cmd(secrets, instance_name)
@@ -282,7 +397,7 @@ class ServiceDeployer:
     def run_cli(self):
         """Run the list/render/diff/deploy command-line interface."""
         parser = argparse.ArgumentParser()
-        parser.add_argument('command', choices=['list', 'render', 'diff', 'deploy'])
+        parser.add_argument('command', nargs='?')
         parser.add_argument('instance', nargs='*')
         parser.add_argument('-s', '--secrets', default=str(self.secrets_file))
         parser.add_argument('--all', action='store_true')
@@ -290,7 +405,28 @@ class ServiceDeployer:
         restart.add_argument('--no-restart', action='store_true')
         restart.add_argument('--restart', action='store_true',
                             help='restart even if no files changed')
+        parser.add_argument('--pull', action='store_true',
+                            help='pull images declared by rendered container units')
+        parser.add_argument('--reload', action='store_true',
+                            help='reload systemd unit definitions')
         args = parser.parse_args()
+
+        commands = ('list', 'render', 'diff', 'deploy')
+        if args.command is not None and args.command not in commands:
+            if args.pull or args.reload:
+                args.instance.insert(0, args.command)
+                args.command = None
+            else:
+                parser.error(
+                    f"invalid command: '{args.command}' "
+                    f"(choose from {', '.join(commands)})"
+                )
+        if not args.command and not (args.pull or args.reload):
+            parser.error('a command is required unless --pull or --reload is given')
+        if args.command in ('list', 'render', 'diff') and (args.pull or args.reload):
+            parser.error('--pull/--reload are only valid with deploy or on their own')
+        if not args.command and (args.restart or args.no_restart):
+            parser.error('--restart/--no-restart require a command')
 
         secrets = decrypt_sops(Path(args.secrets))
         env = self._get_env()
@@ -315,7 +451,8 @@ class ServiceDeployer:
                     sys.exit(1)
                 instances = args.instance
             else:
-                parser.error(f"'{args.command}' requires instance name(s) or --all")
+                action = args.command or '--pull/--reload'
+                parser.error(f"'{action}' requires instance name(s) or --all")
 
             failed = []
             for inst in instances:
@@ -326,7 +463,13 @@ class ServiceDeployer:
                         failed.append(inst)
                 elif args.command == 'deploy':
                     self.deploy(hosts, secrets, env, inst, no_restart=args.no_restart,
-                                force_restart=args.restart)
+                                force_restart=args.restart, pull=args.pull,
+                                reload=args.reload)
+                else:
+                    if args.pull:
+                        self.pull(hosts, secrets, env, inst)
+                    if args.reload:
+                        self.reload(hosts, secrets, inst)
 
             if failed:
                 print(f"---\n\033[1;33mResult:\033[0m\n{len(failed)} of {len(instances)} unreachable: "
@@ -345,4 +488,10 @@ class ServiceDeployer:
                     sys.exit(1)
             elif args.command == 'deploy':
                 self.deploy(hosts, secrets, env, no_restart=args.no_restart,
-                            force_restart=args.restart)
+                            force_restart=args.restart, pull=args.pull,
+                            reload=args.reload)
+            else:
+                if args.pull:
+                    self.pull(hosts, secrets, env)
+                if args.reload:
+                    self.reload(hosts, secrets)

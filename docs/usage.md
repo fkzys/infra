@@ -37,7 +37,7 @@ if __name__ == '__main__':
 
 5. Test: `render` then `diff` then `deploy`
 
-Rootless services use `RootlessLayout.for_service(BASE.name)` from `lib/rootless.py`; the host user is the directory name as-is. Paths, directory modes and unit restarts come from that layout instead of hardcoded values.
+Rootless services use `RootlessLayout.for_service(BASE.name)` from `lib/rootless.py`; the host user is the directory name as-is. Paths, directory modes and unit restarts come from that layout instead of hardcoded values. Pass the layout as `'rootless': layout_for()` to `ServiceDeployer` so `--pull` and `--reload` run as the service user.
 
 ## File and directory permissions
 
@@ -84,7 +84,33 @@ Unlike file permissions, directory permissions are not shown in `render`/`diff`.
 
 Useful when the restart command depends on per-instance secrets or unit names.
 
-Deploys doesn't pull images explicitly because Podman pulls the configured image when the unit starts.
+`deploy` doesn't pull images: Podman pulls a missing image when the unit starts, but an existing tag is not refreshed. Use `--pull` to fetch the versions declared by the rendered container units.
+
+## Pulling images and reloading units
+
+`--pull` and `--reload` work on their own, without a command, and perform only their own action — no file sync, no restart:
+
+```bash
+python deploy.py --pull                 # pull images declared by rendered *.container units
+python deploy.py --reload               # systemctl --user daemon-reload and systemctl daemon-reload when rootful
+python deploy.py --pull --reload        # pull, then reload
+```
+
+Multi-instance services take instance names or `--all`:
+
+```bash
+python deploy.py --pull --all
+python deploy.py --reload instance1 instance2
+```
+
+With `deploy`, the flags run after files and symlinks are synced and before the restart:
+
+```bash
+python deploy.py deploy --all --pull                  # sync + pull + restart; when files changed
+python deploy.py deploy --all --no-restart --pull --reload
+```
+
+Images come from the `Image=` lines of the rendered `*.container` units. Units under the rootless home directory are pulled by the service user via `runuser`; units under `/etc/containers/systemd` are pulled as root. The same split applies to `--reload`: rootless units get `systemctl --user daemon-reload`, rootful units get `systemctl daemon-reload`. A mixed service (e.g. `metrics` with its rootful node-exporter) gets both.
 
 ## Dynamic file paths
 
@@ -175,6 +201,8 @@ python deploy.py render
 python deploy.py diff
 python deploy.py deploy
 python deploy.py deploy --no-restart
+python deploy.py --pull
+python deploy.py --reload
 ```
 
 ### Multi-instance (traefik, metrics, wireguard, sing-box, system, firewall, i2p)
@@ -189,6 +217,8 @@ python deploy.py deploy instance1 instance2   # multiple instances
 python deploy.py diff --all
 python deploy.py deploy --all
 python deploy.py deploy --all --no-restart
+python deploy.py --pull --all
+python deploy.py --reload --all
 ```
 
 `diff` walks every requested instance: reachable hosts print their file status, unreachable ones print `<instance> unreachable: <ssh error>`,\

@@ -113,6 +113,7 @@ def write_signing_key(secrets, target, port):
 
 
 deployer = ServiceDeployer({
+    'rootless': layout_for(),
     'templates_dir': BASE / 'templates',
     'secrets_file': BASE / 'secrets' / 'secrets.enc.yaml',
     'context_builder': build_context,

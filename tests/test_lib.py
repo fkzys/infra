@@ -680,6 +680,148 @@ class TestServiceDeployer:
         )
         assert items == [("/opt/a", {}), ("/opt/b", {"mode": "0700"})]
 
+    # images and daemon-reload
+
+    def test_extract_images(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        rendered = (
+            "[Unit]\n"
+            "Image=ignored.example/x:1\n"
+            "[Container]\n"
+            "Image=docker.io/a:1\n"
+            "Image='docker.io/b:2'\n"
+            "Image = docker.io/c:3\n"
+            "Image=local.image\n"
+            "Image=docker.io/%i\n"
+            "Environment=NOT_IMAGE=x\n"
+            "Image=docker.io/a:1\n"
+        )
+        assert d._extract_images(rendered) == [
+            "docker.io/a:1", "docker.io/b:2", "docker.io/c:3"
+        ]
+
+    @patch("lib.deploy.ssh_run")
+    def test_pull_uses_service_user_for_rootless_units(self, mock_ssh, tmp_path):
+        from lib.jinja import create_jinja_env
+        from lib.rootless import RootlessLayout
+        layout = RootlessLayout.for_service("svc")
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            rootless=layout,
+            files=[("a.container.j2", layout.quadlet("a.container"))],
+        )
+        d.pull({"srv1": {"address": "s.example.com"}}, {"host": "srv1"},
+               create_jinja_env(tmp_path))
+        cmd = mock_ssh.call_args[0][1]
+        assert "runuser -u svc" in cmd
+        assert "podman pull docker.io/a:1" in cmd
+
+    @patch("lib.deploy.ssh_run")
+    def test_pull_uses_root_for_units_outside_home(self, mock_ssh, tmp_path):
+        from lib.jinja import create_jinja_env
+        from lib.rootless import RootlessLayout
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=quay.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            rootless=RootlessLayout.for_service("svc"),
+            files=[("a.container.j2", "/etc/containers/systemd/a.container")],
+        )
+        d.pull({"srv1": {"address": "s.example.com"}}, {"host": "srv1"},
+               create_jinja_env(tmp_path))
+        assert mock_ssh.call_args[0][1] == "podman pull quay.io/a:1"
+
+    @patch("lib.deploy.ssh_run")
+    def test_pull_without_container_units_does_not_connect(self, mock_ssh, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        d = self._make_deployer(tmp_path, files=[("a.j2", "/etc/a.conf")])
+        d.pull({"srv1": {"address": "s.example.com"}}, {"host": "srv1"},
+               create_jinja_env(tmp_path))
+        mock_ssh.assert_not_called()
+        assert "no container images" in capsys.readouterr().out
+
+    @patch("lib.deploy.ssh_run")
+    def test_reload_rootless_only(self, mock_ssh, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path,
+            rootless=RootlessLayout.for_service("svc"),
+            files=[],
+        )
+        d.reload({"srv1": {"address": "s.example.com"}}, {"host": "srv1"})
+        assert mock_ssh.call_count == 1
+        assert "systemctl --user daemon-reload" in mock_ssh.call_args[0][1]
+
+    @patch("lib.deploy.ssh_run")
+    def test_reload_rootful_without_layout(self, mock_ssh, tmp_path):
+        d = self._make_deployer(tmp_path, files=[])
+        d.reload({"srv1": {"address": "s.example.com"}}, {"host": "srv1"})
+        assert mock_ssh.call_args[0][1] == "systemctl daemon-reload"
+
+    @patch("lib.deploy.ssh_run")
+    def test_reload_rootless_ignores_non_unit_outside_home(self, mock_ssh, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path,
+            rootless=RootlessLayout.for_service("svc"),
+            files=[("t.j2", "/etc/traefik/dynamic/t.yml")],
+        )
+        d.reload({"srv1": {"address": "s.example.com"}}, {"host": "srv1"})
+        assert mock_ssh.call_count == 1
+        assert "systemctl --user daemon-reload" in mock_ssh.call_args[0][1]
+
+    @patch("lib.deploy.ssh_run")
+    def test_reload_both_scopes_for_mixed_service(self, mock_ssh, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path,
+            rootless=RootlessLayout.for_service("svc"),
+            files=[("a.j2", "/etc/containers/systemd/a.container")],
+        )
+        d.reload({"srv1": {"address": "s.example.com"}}, {"host": "srv1"})
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        assert any("systemctl --user daemon-reload" in c for c in cmds)
+        assert "systemctl daemon-reload" in cmds
+
+    @patch("lib.deploy.rsync_file", return_value=True)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_pulls_and_reloads_before_restart(self, mock_ssh, mock_opts, mock_rsync, tmp_path):
+        from lib.jinja import create_jinja_env
+        from lib.rootless import RootlessLayout
+        layout = RootlessLayout.for_service("svc")
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            rootless=layout,
+            files=[("a.container.j2", layout.quadlet("a.container"))],
+            restart_cmd="systemctl --user restart svc.service",
+        )
+        d.deploy({"srv1": {"address": "s.example.com"}}, {"host": "srv1"},
+                 create_jinja_env(tmp_path), pull=True, reload=True)
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        pull_idx = next(i for i, c in enumerate(cmds) if "podman pull" in c)
+        reload_idx = next(i for i, c in enumerate(cmds) if "daemon-reload" in c)
+        restart_idx = next(i for i, c in enumerate(cmds) if "restart" in c)
+        assert pull_idx < restart_idx
+        assert reload_idx < restart_idx
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run", side_effect=SystemExit(1))
+    def test_deploy_stops_when_pull_fails(self, mock_ssh, mock_opts, mock_rsync, tmp_path):
+        from lib.jinja import create_jinja_env
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("a.container.j2", "/etc/containers/systemd/a.container")],
+            restart_cmd="systemctl restart svc",
+        )
+        with pytest.raises(SystemExit):
+            d.deploy({"srv1": {"address": "s.example.com"}}, {"host": "srv1"},
+                     create_jinja_env(tmp_path), pull=True)
+        assert not any("restart" in str(c) for c in mock_ssh.call_args_list)
+
     # _build_context()
 
     def test_context_single_instance(self, tmp_path):
@@ -1007,6 +1149,95 @@ class TestServiceDeployer:
         d.deploy(hosts, secrets, create_jinja_env(tmp_path), instance_name="i1")
         restart_calls = [c for c in mock_ssh.call_args_list if "restart app" in str(c)]
         assert len(restart_calls) == 1
+
+    # run_cli() --pull / --reload
+
+    @patch("lib.deploy.rsync_file")
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.load_hosts")
+    @patch("lib.deploy.decrypt_sops")
+    def test_cli_pull_alone_skips_file_sync(self, mock_sops, mock_hosts, mock_ssh,
+                                            mock_rsync, tmp_path, monkeypatch):
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("a.container.j2", "/etc/containers/systemd/a.container")],
+        )
+        mock_sops.return_value = {"host": "srv1"}
+        mock_hosts.return_value = {"srv1": {"address": "s.example.com"}}
+        monkeypatch.setattr(sys, "argv", ["deploy.py", "--pull"])
+        d.run_cli()
+        mock_rsync.assert_not_called()
+        assert any("podman pull docker.io/a:1" in str(c)
+                   for c in mock_ssh.call_args_list)
+
+    @patch("lib.deploy.rsync_file")
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.load_hosts")
+    @patch("lib.deploy.decrypt_sops")
+    def test_cli_reload_alone_skips_file_sync(self, mock_sops, mock_hosts, mock_ssh,
+                                              mock_rsync, tmp_path, monkeypatch):
+        d = self._make_deployer(tmp_path, files=[])
+        mock_sops.return_value = {"host": "srv1"}
+        mock_hosts.return_value = {"srv1": {"address": "s.example.com"}}
+        monkeypatch.setattr(sys, "argv", ["deploy.py", "--reload"])
+        d.run_cli()
+        mock_rsync.assert_not_called()
+        assert any("daemon-reload" in str(c) for c in mock_ssh.call_args_list)
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.load_hosts")
+    @patch("lib.deploy.decrypt_sops")
+    def test_cli_deploy_pull_syncs_files(self, mock_sops, mock_hosts, mock_ssh,
+                                         mock_opts, mock_rsync, tmp_path, monkeypatch):
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("a.container.j2", "/etc/containers/systemd/a.container")],
+        )
+        mock_sops.return_value = {"host": "srv1"}
+        mock_hosts.return_value = {"srv1": {"address": "s.example.com"}}
+        monkeypatch.setattr(sys, "argv", ["deploy.py", "deploy", "--pull"])
+        d.run_cli()
+        mock_rsync.assert_called_once()
+        assert any("podman pull docker.io/a:1" in str(c)
+                   for c in mock_ssh.call_args_list)
+
+    @patch("lib.deploy.rsync_file")
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.load_hosts")
+    @patch("lib.deploy.decrypt_sops")
+    def test_cli_pull_accepts_instance_argument(self, mock_sops, mock_hosts, mock_ssh,
+                                                mock_rsync, tmp_path, monkeypatch):
+        (tmp_path / "a.container.j2").write_text("[Container]\nImage=docker.io/a:1\n")
+        d = self._make_deployer(
+            tmp_path,
+            multi_instance=True,
+            files=[("a.container.j2", "/etc/containers/systemd/a.container")],
+        )
+        mock_sops.return_value = {"instances": {"i1": {"host": "srv1"}}}
+        mock_hosts.return_value = {"srv1": {"address": "s.example.com"}}
+        monkeypatch.setattr(sys, "argv", ["deploy.py", "--pull", "i1"])
+        d.run_cli()
+        mock_rsync.assert_not_called()
+        assert len(mock_ssh.call_args_list) == 1
+        assert "podman pull docker.io/a:1" in mock_ssh.call_args[0][1]
+
+    def test_cli_requires_command_or_action(self, tmp_path, monkeypatch):
+        d = self._make_deployer(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["deploy.py"])
+        with pytest.raises(SystemExit) as exc:
+            d.run_cli()
+        assert exc.value.code == 2
+
+    def test_cli_standalone_rejects_restart_flags(self, tmp_path, monkeypatch):
+        d = self._make_deployer(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["deploy.py", "--pull", "--no-restart"])
+        with pytest.raises(SystemExit) as exc:
+            d.run_cli()
+        assert exc.value.code == 2
 
     # callable files/setup_dirs
 
