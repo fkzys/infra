@@ -52,8 +52,11 @@ def make_files(secrets, instance_name=None):
         ('news_bot.pod.j2', layout.quadlet('news_bot.pod'), layout.opts('0644')),
         ('1-news_bot.container.j2', layout.quadlet('1-news_bot.container'), layout.opts('0644')),
         ('2-telegram_get@.container.j2', layout.quadlet('2-telegram_get@.container'), layout.opts('0644')),
-        ('telegram_get-morning.timer.j2', layout.user_unit('telegram_get-morning.timer'), layout.opts('0644')),
-        ('telegram_get-evening.timer.j2', layout.user_unit('telegram_get-evening.timer'), layout.opts('0644')),
+        ('telegram_get-morning-weekdays.timer.j2', layout.user_unit('telegram_get-morning-weekdays.timer'), layout.opts('0644')),
+        ('telegram_get-morning-weekends.timer.j2', layout.user_unit('telegram_get-morning-weekends.timer'), layout.opts('0644')),
+        ('telegram_get-midday-weekdays.timer.j2', layout.user_unit('telegram_get-midday-weekdays.timer'), layout.opts('0644')),
+        ('telegram_get-evening-weekdays.timer.j2', layout.user_unit('telegram_get-evening-weekdays.timer'), layout.opts('0644')),
+        ('telegram_get-evening-weekends.timer.j2', layout.user_unit('telegram_get-evening-weekends.timer'), layout.opts('0644')),
         ('news_bot.conf.j2', layout.config('news_bot.conf'), layout.opts('0600')),
         ('telegram_get.conf.j2', layout.config('telegram_get.conf'), layout.opts('0600')),
     ]
@@ -74,7 +77,7 @@ def restart_cmd(secrets, instance_name=None):
         f'{rc}systemctl --user daemon-reload && '
         f'{check} || {{ echo "{msg}" >&2; exit 1; }} ; '
         f'{rc}systemctl --user enable --now '
-        'telegram_get-morning.timer telegram_get-evening.timer && '
+        'telegram_get-morning-weekdays.timer telegram_get-morning-weekends.timer telegram_get-midday-weekdays.timer telegram_get-evening-weekdays.timer telegram_get-evening-weekends.timer && '
         f'{rc}systemctl --user restart 1-news_bot.service'
     )
 
