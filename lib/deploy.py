@@ -1,6 +1,7 @@
 """Generic service deployer: render templates, sync files, and manage remote units."""
 
 import argparse
+import re
 import shlex
 import subprocess
 import sys
@@ -8,7 +9,9 @@ import tempfile
 from pathlib import Path
 
 from lib.sops import decrypt_sops
-from lib.remote import ssh_run, ssh_read_file, ssh_readlink, rsync_file, RemoteError
+from lib.remote import (
+    ssh_run, ssh_read_file, ssh_readlink, ssh_read_stat, rsync_file, RemoteError,
+)
 from lib.jinja import create_jinja_env
 
 HOSTS_FILE = Path(__file__).resolve().parent.parent / 'secrets' / 'hosts.enc.yaml'
@@ -16,6 +19,8 @@ TRAEFIK_DYNAMIC = '/etc/traefik/dynamic'
 DEFAULT_OWNER = 'root:root'
 DEFAULT_FILE_MODE = '0644'
 DEFAULT_DIR_MODE = '0755'
+_OWNER_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?$')
+_MODE_RE = re.compile(r'^[0-7]{3,4}$')
 
 
 def load_hosts() -> dict:
@@ -47,17 +52,53 @@ def _fmt_opts(opts: dict) -> str:
     return f' ({", ".join(parts)})' if parts else ''
 
 
-def _apply_opts(opts: dict, rp: str, target: str, port: int):
-    """Apply owner/mode options to a remote path."""
-    if not opts:
-        return
-    cmds = []
+def _validate_opts(opts: dict):
+    """Reject owner/mode values that could produce malformed shell commands."""
     if 'owner' in opts:
-        cmds.append(f'chown {opts["owner"]} {rp}')
+        owner = opts['owner']
+        if not isinstance(owner, str) or not _OWNER_RE.fullmatch(owner):
+            raise ValueError(f"invalid owner option: {owner!r}")
     if 'mode' in opts:
-        cmds.append(f'chmod {opts["mode"]} {rp}')
-    if cmds:
-        ssh_run(target, ' && '.join(cmds), port)
+        mode = opts['mode']
+        if not isinstance(mode, str) or not _MODE_RE.fullmatch(mode):
+            raise ValueError(f"invalid mode option: {mode!r}")
+
+
+def _owner_matches(expected: str, stat: tuple) -> bool:
+    user, group, uid, gid, _ = stat
+    exp_user, sep, exp_group = expected.partition(':')
+    if exp_user not in (user, uid):
+        return False
+    return not sep or exp_group in (group, gid)
+
+
+def _opts_match_remote(opts: dict, stat: tuple | None) -> bool:
+    if not opts:
+        return True
+    if stat is None:
+        return False
+    if 'owner' in opts and not _owner_matches(opts['owner'], stat):
+        return False
+    if 'mode' in opts and int(opts['mode'], 8) != int(stat[4], 8):
+        return False
+    return True
+
+
+def _apply_opts(opts: dict, rp: str, target: str, port: int) -> bool:
+    """Apply owner/mode options to a remote path and return True when changed."""
+    if not opts:
+        return False
+    stat = ssh_read_stat(target, rp, port)
+    quoted_path = shlex.quote(rp)
+    cmds = []
+    if 'owner' in opts and (stat is None or not _owner_matches(opts['owner'], stat)):
+        cmds.append(f'chown {shlex.quote(opts["owner"])} {quoted_path}')
+    if 'mode' in opts and (stat is None or int(opts['mode'], 8) != int(stat[4], 8)):
+        cmds.append(f'chmod {shlex.quote(opts["mode"])} {quoted_path}')
+    if not cmds:
+        return False
+    ssh_run(target, ' && '.join(cmds), port)
+    return True
 
 
 class ServiceDeployer:
@@ -107,10 +148,14 @@ class ServiceDeployer:
 
     def _default_opts(self, opts, mode):
         """Fill owner/mode defaults for non-rootless deploys."""
-        if self.rootless:
-            return opts or {}
-        merged = {'owner': DEFAULT_OWNER, 'mode': mode}
-        merged.update(opts or {})
+        if opts is not None and not isinstance(opts, dict):
+            raise ValueError(f"invalid permissions options: {opts!r}")
+        merged = dict(opts or {})
+        if not self.rootless:
+            defaults = {'owner': DEFAULT_OWNER, 'mode': mode}
+            defaults.update(merged)
+            merged = defaults
+        _validate_opts(merged)
         return merged
 
     def _parse_file_entry(self, entry, secrets):
@@ -254,6 +299,14 @@ class ServiceDeployer:
         else:
             print(f"\033[1;35munreachable\033[0m: {detail}", file=sys.stderr)
 
+    def _apply_remote_opts(self, opts, rp, target, port):
+        """Apply permissions and exit cleanly when the host is unreachable."""
+        try:
+            return _apply_opts(opts, rp, target, port)
+        except RemoteError as exc:
+            self._print_unreachable(exc)
+            sys.exit(1)
+
     def _parse_dir_entry(self, entry, secrets, instance_name=None):
         """Expand a directory spec into (path, options)."""
         if isinstance(entry, tuple):
@@ -307,7 +360,16 @@ class ServiceDeployer:
                 self._print_unreachable(exc)
                 return False
             if rendered == remote_content:
-                print(f"  \033[0;32m✓\033[0m {name}{_fmt_opts(opts)}")
+                try:
+                    stat = ssh_read_stat(target, rp, port) if opts else None
+                except RemoteError as exc:
+                    self._print_unreachable(exc)
+                    return False
+                if not opts or _opts_match_remote(opts, stat):
+                    print(f"  \033[0;32m✓\033[0m {name}{_fmt_opts(opts)}")
+                else:
+                    current = 'missing' if stat is None else f'{stat[0]}:{stat[1]}, {stat[4]}'
+                    print(f"  \033[1;33m→\033[0m {name} permissions differ{_fmt_opts(opts)} (remote: {current})")
             else:
                 print(f"  \033[1;33m→\033[0m {name} differs{_fmt_opts(opts)}")
                 with tempfile.NamedTemporaryFile(mode='w', suffix='.txt') as lf, \
@@ -347,15 +409,16 @@ class ServiceDeployer:
         files = self.files(secrets, instance_name) if callable(self.files) else self.files
         setup_dirs = self.setup_dirs(secrets, instance_name) if callable(self.setup_dirs) else self.setup_dirs
 
+        changed = False
         if setup_dirs:
             items = self._flatten_dirs(setup_dirs, secrets, instance_name)
             if items:
-                ssh_run(target, f"mkdir -p {' '.join([p for p, _ in items])}", port)
+                paths = ' '.join(shlex.quote(p) for p, _ in items)
+                ssh_run(target, f"mkdir -p {paths}", port)
                 for dp, dopts in items:
-                    if dopts:
-                        _apply_opts(dopts, dp, target, port)
+                    if self._apply_remote_opts(dopts, dp, target, port):
+                        changed = True
 
-        changed = False
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir = Path(tmpdir)
             for entry in files:
@@ -368,7 +431,8 @@ class ServiceDeployer:
                     changed = True
                 else:
                     print(f"  \033[0;32m✓\033[0m {tpl.removesuffix('.j2')} unchanged")
-                _apply_opts(opts, rp, target, port)
+                if self._apply_remote_opts(opts, rp, target, port):
+                    changed = True
 
         for link, link_target in self._iter_symlinks(secrets, instance_name):
             try:

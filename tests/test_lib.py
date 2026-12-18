@@ -158,6 +158,7 @@ class TestRemote:
         from lib.remote import rsync_file
         rsync_file(Path("/tmp/f"), "user@host", "/etc/f", 2222)
         args = mock_run.call_args[0][0]
+        assert "--protect-args" in args
         ssh_cmd = args[args.index("-e") + 1]
         assert ssh_cmd.startswith("ssh ")
         assert "-p 2222" in ssh_cmd
@@ -193,6 +194,47 @@ class TestRemote:
         mock_run.return_value = MagicMock(stdout="file content\n", returncode=0)
         from lib.remote import ssh_read_file
         assert ssh_read_file("user@host", "/etc/conf", port=22) == "file content\n"
+        assert mock_run.call_args[0][0][-1] == "cat -- /etc/conf 2>/dev/null || true"
+
+    @patch("subprocess.run")
+    def test_ssh_read_file_quotes_path(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="", returncode=0)
+        from lib.remote import ssh_read_file
+        ssh_read_file("user@host", "/etc/conf with spaces; rm -rf /")
+        assert mock_run.call_args[0][0][-1] == (
+            "cat -- '/etc/conf with spaces; rm -rf /' 2>/dev/null || true"
+        )
+
+    @patch("subprocess.run")
+    def test_ssh_read_stat(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="root root 0 0 644\n", returncode=0)
+        from lib.remote import ssh_read_stat
+        assert ssh_read_stat("user@host", "/etc/conf") == ("root", "root", "0", "0", "644")
+
+    @patch("subprocess.run")
+    def test_ssh_read_stat_quotes_path(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="", returncode=0)
+        from lib.remote import ssh_read_stat
+        ssh_read_stat("user@host", "/etc/conf with spaces")
+        assert mock_run.call_args[0][0][-1] == (
+            "stat -c '%U %G %u %g %a' -- '/etc/conf with spaces' 2>/dev/null || true"
+        )
+
+    @patch("subprocess.run")
+    def test_ssh_read_stat_missing_returns_none(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="", returncode=0)
+        from lib.remote import ssh_read_stat
+        assert ssh_read_stat("user@host", "/nonexistent") is None
+
+    @patch("subprocess.run")
+    def test_ssh_read_stat_failure_raises(self, mock_run):
+        mock_run.return_value = MagicMock(
+            stdout="", returncode=255,
+            stderr="ssh: connect to host s.example.com port 22: Connection refused",
+        )
+        from lib.remote import ssh_read_stat, RemoteError
+        with pytest.raises(RemoteError, match="Connection refused"):
+            ssh_read_stat("user@host", "/etc/conf")
 
     @patch("subprocess.run")
     def test_ssh_read_file_missing_returns_empty(self, mock_run):
@@ -284,6 +326,16 @@ class TestRemote:
         call_kw = mock_run.call_args
         assert call_kw.kwargs["input"] == "secret_data"
         assert call_kw.kwargs["check"] is True
+        assert call_kw.args[0][-1] == "cat > /etc/key && chmod 600 /etc/key"
+
+    @patch("subprocess.run")
+    def test_write_secret_remote_quotes_path(self, mock_run):
+        mock_run.return_value = MagicMock(returncode=0)
+        from lib.remote import write_secret_remote
+        write_secret_remote("user@host", "secret_data", "/etc/key with space")
+        assert mock_run.call_args.args[0][-1] == (
+            "cat > '/etc/key with space' && chmod 600 '/etc/key with space'"
+        )
 
 # lib/cloudflare.py
 
@@ -598,6 +650,49 @@ class TestDeployHelpers:
         from lib.deploy import _fmt_opts
         assert _fmt_opts(opts) == expected
 
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
+    def test_apply_opts_quotes_path(self, mock_stat, mock_ssh):
+        from lib.deploy import _apply_opts
+        changed = _apply_opts(
+            {"owner": "root:root", "mode": "0644"},
+            "/tmp/a b;x",
+            "root@host",
+            22,
+        )
+        assert changed is True
+        mock_ssh.assert_called_once_with(
+            "root@host",
+            "chown root:root '/tmp/a b;x' && chmod 0644 '/tmp/a b;x'",
+            22,
+        )
+
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "644"))
+    def test_apply_opts_skips_matching_remote_opts(self, mock_stat, mock_ssh):
+        from lib.deploy import _apply_opts
+        changed = _apply_opts(
+            {"owner": "root:root", "mode": "0644"},
+            "/etc/conf",
+            "root@host",
+            22,
+        )
+        assert changed is False
+        mock_ssh.assert_not_called()
+
+    @patch("lib.deploy.ssh_run")
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "600"))
+    def test_apply_opts_changes_only_mismatched_field(self, mock_stat, mock_ssh):
+        from lib.deploy import _apply_opts
+        changed = _apply_opts(
+            {"owner": "root:root", "mode": "0644"},
+            "/etc/conf",
+            "root@host",
+            22,
+        )
+        assert changed is True
+        mock_ssh.assert_called_once_with("root@host", "chmod 0644 /etc/conf", 22)
+
 
 class TestServiceDeployer:
     def _make_deployer(self, tmp_path, **overrides):
@@ -633,6 +728,16 @@ class TestServiceDeployer:
         )
         _, _, opts = d._parse_file_entry(("c.yml.j2", "/opt/c.yml"), {})
         assert opts == {}
+
+    def test_parse_file_entry_rootless_keeps_partial_opts(self, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path, rootless=RootlessLayout.for_service("svc")
+        )
+        _, _, opts = d._parse_file_entry(
+            ("c.yml.j2", "/opt/c.yml", {"mode": "0600"}), {}
+        )
+        assert opts == {"mode": "0600"}
 
     def test_parse_three_element_entry(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -700,6 +805,38 @@ class TestServiceDeployer:
             tmp_path, rootless=RootlessLayout.for_service("svc")
         )
         assert d._parse_dir_entry("/opt/a", {}) == ("/opt/a", {})
+
+    def test_parse_dir_entry_rootless_keeps_partial_opts(self, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path, rootless=RootlessLayout.for_service("svc")
+        )
+        assert d._parse_dir_entry(
+            ("/opt/a", {"owner": "svc:svc"}), {}
+        ) == ("/opt/a", {"owner": "svc:svc"})
+
+    @pytest.mark.parametrize("opts", [
+        {"mode": 0},
+        {"mode": ""},
+        {"mode": "8"},
+        {"mode": "0999"},
+        {"mode": "00000"},
+        {"owner": ""},
+        {"owner": "root:root; rm -rf /"},
+        {"owner": "root:root "},
+    ])
+    def test_parse_rejects_invalid_opts(self, tmp_path, opts):
+        d = self._make_deployer(tmp_path)
+        with pytest.raises(ValueError, match="invalid"):
+            d._parse_file_entry(("c.j2", "/etc/c", opts), {})
+
+    def test_parse_rootless_rejects_invalid_opts(self, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path, rootless=RootlessLayout.for_service("svc")
+        )
+        with pytest.raises(ValueError, match="invalid mode"):
+            d._parse_file_entry(("c.j2", "/etc/c", {"mode": "bad"}), {})
 
     def test_flatten_dirs_nested(self, tmp_path):
         d = self._make_deployer(tmp_path)
@@ -981,6 +1118,7 @@ class TestServiceDeployer:
     @patch("lib.deploy._apply_opts")
     @patch("lib.deploy.ssh_run")
     def test_deploy_no_restart_when_unchanged(self, mock_ssh, mock_opts, mock_rsync, tmp_path, capsys):
+        mock_opts.return_value = False
         (tmp_path / "t.j2").write_text("content\n")
         d = self._make_deployer(
             tmp_path,
@@ -1016,6 +1154,7 @@ class TestServiceDeployer:
     @patch("lib.deploy._apply_opts")
     @patch("lib.deploy.ssh_run")
     def test_deploy_unchanged_suggests_restart(self, mock_ssh, mock_opts, mock_rsync, tmp_path, capsys):
+        mock_opts.return_value = False
         (tmp_path / "t.j2").write_text("content\n")
         d = self._make_deployer(
             tmp_path,
@@ -1061,11 +1200,17 @@ class TestServiceDeployer:
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
         mkdir_calls = [c for c in mock_ssh.call_args_list if "mkdir" in str(c)]
         assert len(mkdir_calls) == 1
-        assert "/opt/svc" in str(mkdir_calls[0])
+        assert mkdir_calls[0][0][1] == "mkdir -p /opt/svc /opt/svc/data"
+        assert [c.args for c in mock_opts.call_args_list] == [
+            ({"owner": "root:root", "mode": "0755"}, "/opt/svc", "root@s.example.com", 22),
+            ({"owner": "root:root", "mode": "0755"}, "/opt/svc/data", "root@s.example.com", 22),
+            ({"owner": "root:root", "mode": "0644"}, "/opt/conf", "root@s.example.com", 22),
+        ]
 
     @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
     @patch("lib.deploy.ssh_run")
-    def test_deploy_setup_dirs_with_opts(self, mock_ssh, mock_rsync, tmp_path):
+    def test_deploy_setup_dirs_with_opts(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(
             tmp_path,
@@ -1076,14 +1221,18 @@ class TestServiceDeployer:
         hosts = {"srv1": {"address": "s.example.com"}}
         secrets = {"host": "srv1"}
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
-        mkdir_calls = [c for c in mock_ssh.call_args_list if "mkdir" in str(c)]
-        assert len(mkdir_calls) == 1
-        chown_chmod = [c for c in mock_ssh.call_args_list if "chown" in str(c) or "chmod" in str(c)]
-        assert len(chown_chmod) >= 2
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        assert cmds == [
+            "mkdir -p /opt/podman/opencloud /opt/podman/opencloud/config",
+            "chown 1000:1000 /opt/podman/opencloud && chmod 0755 /opt/podman/opencloud",
+            "chown 1000:1000 /opt/podman/opencloud/config && chmod 700 /opt/podman/opencloud/config",
+            "chown root:root /opt/conf && chmod 0644 /opt/conf",
+        ]
 
     @patch("lib.deploy.rsync_file", return_value=True)
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
     @patch("lib.deploy.ssh_run")
-    def test_deploy_applies_opts(self, mock_ssh, mock_rsync, tmp_path):
+    def test_deploy_applies_opts(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(
             tmp_path,
@@ -1093,12 +1242,13 @@ class TestServiceDeployer:
         hosts = {"srv1": {"address": "s.example.com"}}
         secrets = {"host": "srv1"}
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
-        chown_chmod = [c for c in mock_ssh.call_args_list if "chown" in str(c) or "chmod" in str(c)]
-        assert len(chown_chmod) >= 1
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        assert cmds == ["chown root:root /etc/wg0.conf && chmod 600 /etc/wg0.conf"]
 
     @patch("lib.deploy.rsync_file", return_value=True)
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
     @patch("lib.deploy.ssh_run")
-    def test_deploy_applies_default_file_and_dir_opts(self, mock_ssh, mock_rsync, tmp_path):
+    def test_deploy_applies_default_file_and_dir_opts(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(
             tmp_path,
@@ -1112,6 +1262,55 @@ class TestServiceDeployer:
         cmds = [c[0][1] for c in mock_ssh.call_args_list]
         assert "chown root:root /etc/conf && chmod 0644 /etc/conf" in cmds
         assert "chown root:root /etc/svc && chmod 0755 /etc/svc" in cmds
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "600"))
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_permission_change_triggers_restart(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/etc/conf")],
+            restart_cmd="systemctl restart svc",
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        assert "chmod 0644 /etc/conf" in cmds
+        assert "systemctl restart svc" in cmds
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts")
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_reports_unreachable_stat(self, mock_ssh, mock_opts, mock_rsync, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        from lib.remote import RemoteError
+        mock_opts.side_effect = RemoteError("refused")
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(tmp_path, files=[("t.j2", "/opt/conf")])
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        with pytest.raises(SystemExit) as exc:
+            d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert exc.value.code == 1
+        assert "unreachable\033[0m: refused" in capsys.readouterr().err
+
+    @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy._apply_opts", return_value=False)
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_setup_dirs_quotes_paths(self, mock_ssh, mock_opts, mock_rsync, tmp_path):
+        d = self._make_deployer(
+            tmp_path,
+            files=[],
+            setup_dirs=["/opt/a b", "/opt/c;d"],
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        assert mock_ssh.call_args_list[0][0][1] == "mkdir -p '/opt/a b' '/opt/c;d'"
 
     @patch("lib.deploy.ssh_readlink", return_value="")
     @patch("lib.deploy.ssh_run")
@@ -1367,8 +1566,9 @@ class TestServiceDeployer:
         assert any("/opt/static/data" in c for c in mkdir_calls)
 
     @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
     @patch("lib.deploy.ssh_run")
-    def test_deploy_runs_pre_deploy_before_dirs(self, mock_ssh, mock_rsync, tmp_path):
+    def test_deploy_runs_pre_deploy_before_dirs(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(
             tmp_path,
@@ -1386,8 +1586,9 @@ class TestServiceDeployer:
         assert pre < mkdir
 
     @patch("lib.deploy.rsync_file", return_value=False)
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
     @patch("lib.deploy.ssh_run")
-    def test_deploy_callable_pre_deploy(self, mock_ssh, mock_rsync, tmp_path):
+    def test_deploy_callable_pre_deploy(self, mock_ssh, mock_stat, mock_rsync, tmp_path):
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(
             tmp_path,
@@ -1411,6 +1612,42 @@ class TestDiff:
             **overrides,
         }
         return ServiceDeployer(config)
+
+    @patch("lib.deploy.ssh_read_file", return_value="x\n")
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "644"))
+    def test_diff_matches_file_permissions(self, mock_stat, mock_read, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(tmp_path)
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is True
+        out = capsys.readouterr().out
+        assert "t (root:root, 0644)" in out
+
+    @patch("lib.deploy.ssh_read_file", return_value="x\n")
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "600"))
+    def test_diff_reports_permission_only_difference(self, mock_stat, mock_read, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(tmp_path)
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is True
+        out = capsys.readouterr().out
+        assert "permissions differ" in out
+        assert "remote: root:root, 600" in out
+        assert "✓" not in out
+
+    @patch("lib.deploy.ssh_read_file", return_value="x\n")
+    @patch("lib.deploy.ssh_read_stat", return_value=None)
+    def test_diff_reports_missing_file_permissions_difference(self, mock_stat, mock_read, tmp_path, capsys):
+        from lib.jinja import create_jinja_env
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(tmp_path)
+        ok = d.diff({"srv1": {"address": "s.example.com"}}, {"host": "srv1"}, create_jinja_env(tmp_path))
+        assert ok is True
+        out = capsys.readouterr().out
+        assert "permissions differ" in out
+        assert "remote: missing" in out
 
     @patch("lib.deploy.ssh_read_file")
     def test_diff_reports_unreachable_host(self, mock_read, tmp_path, capsys):
@@ -1469,8 +1706,9 @@ class TestDiff:
 
     @patch("lib.deploy.load_hosts")
     @patch("lib.deploy.decrypt_sops")
+    @patch("lib.deploy.ssh_read_stat", return_value=("root", "root", "0", "0", "644"))
     @patch("lib.deploy.ssh_read_file")
-    def test_diff_all_continues_after_unreachable(self, mock_read, mock_sops, mock_hosts, tmp_path, capsys, monkeypatch):
+    def test_diff_all_continues_after_unreachable(self, mock_read, mock_stat, mock_sops, mock_hosts, tmp_path, capsys, monkeypatch):
         from lib.remote import RemoteError
         (tmp_path / "t.j2").write_text("x\n")
         d = self._make_deployer(tmp_path, multi_instance=True)

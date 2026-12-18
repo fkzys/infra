@@ -49,12 +49,31 @@ def ssh_run(target: str, cmd: str, port: int = 22) -> None:
 def ssh_read_file(target: str, path: str, port: int = 22) -> str:
     """Read a remote file's contents."""
     result = subprocess.run(
-        ['ssh', *_ssh_opts(port), target, f'cat {path} 2>/dev/null || true'],
+        ['ssh', *_ssh_opts(port), target,
+         f'cat -- {shlex.quote(path)} 2>/dev/null || true'],
         capture_output=True, text=True
     )
     if result.returncode != 0:
         raise RemoteError(result.stderr.strip() or f'ssh exited with {result.returncode}')
     return result.stdout
+
+
+def ssh_read_stat(target: str, path: str, port: int = 22) -> tuple[str, str, str, str, str] | None:
+    """Return remote owner, group, uid, gid, and mode, or None when missing."""
+    result = subprocess.run(
+        ['ssh', *_ssh_opts(port), target,
+         f"stat -c '%U %G %u %g %a' -- {shlex.quote(path)} 2>/dev/null || true"],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RemoteError(result.stderr.strip() or f'ssh exited with {result.returncode}')
+    line = result.stdout.strip()
+    if not line:
+        return None
+    parts = line.split()
+    if len(parts) != 5:
+        raise RemoteError(f'unexpected stat output: {line}')
+    return tuple(parts)
 
 
 def ssh_readlink(target: str, path: str, port: int = 22) -> str:
@@ -72,7 +91,7 @@ def ssh_readlink(target: str, path: str, port: int = 22) -> str:
 def rsync_file(local: Path, target: str, remote: str, port: int = 22) -> bool:
     """Sync a local file to the host and return True when it changed."""
     result = subprocess.run(
-        ['rsync', '-az', '--checksum', '--itemize-changes',
+        ['rsync', '-az', '--checksum', '--itemize-changes', '--protect-args',
          '-e', _ssh_rsync_cmd(port),
          str(local), f'{target}:{remote}'],
         capture_output=True, text=True
@@ -92,7 +111,8 @@ def rsync_file(local: Path, target: str, remote: str, port: int = 22) -> bool:
 
 def write_secret_remote(target: str, content: str, path: str, port: int = 22) -> None:
     """Write secret content with mode 0600 on the host."""
+    quoted = shlex.quote(path)
     subprocess.run(
-        ['ssh', *_ssh_opts(port), target, f'cat > {path} && chmod 600 {path}'],
+        ['ssh', *_ssh_opts(port), target, f'cat > {quoted} && chmod 600 {quoted}'],
         input=content, text=True, check=True
     )

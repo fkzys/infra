@@ -41,7 +41,9 @@ Rootless services use `RootlessLayout.for_service(BASE.name)` from `lib/rootless
 
 ## File and directory permissions
 
-Outside rootless deploys, files default to `root:root` with mode `0644` and directories default to `root:root` with mode `0755`; unspecified `owner` or `mode` fields fall back to those defaults. Rootless deploys apply only the options given explicitly.
+Outside rootless deploys, files default to `root:root` with mode `0644` and directories default to `root:root` with mode `0755`, while unspecified `owner` or `mode` fields fall back to those defaults.\
+These defaults are applied on every deploy to all listed files and directories, including ones that already exist, so an explicitly restrictive mode must be set in the deploy config.\
+Rootless deploys apply only the options given explicitly.
 
 Files in the `files` list support an optional third element — a dict with `owner` and/or `mode`:
 
@@ -54,7 +56,9 @@ Files in the `files` list support an optional third element — a dict with `own
 ]
 ```
 
-Applied after rsync via `chown`/`chmod` over SSH. Shown in `render` and `diff` output.
+Applied after rsync via `chown`/`chmod` over SSH when the remote owner or mode differs.\
+Shown in `render` and `diff` output, and `diff` reports permission-only differences too.\
+`owner` accepts user or `user:group` names or numeric IDs, while `mode` must be a 3- or 4-digit octal string.
 
 Directories in `setup_dirs` accept the same optional `{'owner', 'mode'}` dict:
 
@@ -66,7 +70,8 @@ Directories in `setup_dirs` accept the same optional `{'owner', 'mode'}` dict:
 ],
 ```
 
-Directories are created with `mkdir -p`, then `chown`/`chmod` over SSH.\
+Directories are created with `mkdir -p`, then the listed directories receive `chown`/`chmod` over SSH.\
+Intermediate parents created by `mkdir -p` inherit the remote umask and are not changed.\
 Unlike file permissions, directory permissions are not shown in `render`/`diff`.
 
 ## Restart command
