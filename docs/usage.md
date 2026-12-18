@@ -41,6 +41,8 @@ Rootless services use `RootlessLayout.for_service(BASE.name)` from `lib/rootless
 
 ## File and directory permissions
 
+Outside rootless deploys, files default to `root:root` with mode `0644` and directories default to `root:root` with mode `0755`; unspecified `owner` or `mode` fields fall back to those defaults. Rootless deploys apply only the options given explicitly.
+
 Files in the `files` list support an optional third element — a dict with `owner` and/or `mode`:
 
 ```python

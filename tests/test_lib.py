@@ -617,6 +617,21 @@ class TestServiceDeployer:
         tpl, rp, opts = d._parse_file_entry(("c.yml.j2", "/opt/c.yml"), {})
         assert tpl == "c.yml.j2"
         assert rp == "/opt/c.yml"
+        assert opts == {"owner": "root:root", "mode": "0644"}
+
+    def test_parse_file_entry_merges_defaults(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        _, _, opts = d._parse_file_entry(
+            ("c.yml.j2", "/opt/c.yml", {"mode": "0600"}), {}
+        )
+        assert opts == {"owner": "root:root", "mode": "0600"}
+
+    def test_parse_file_entry_rootless_keeps_opts(self, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path, rootless=RootlessLayout.for_service("svc")
+        )
+        _, _, opts = d._parse_file_entry(("c.yml.j2", "/opt/c.yml"), {})
         assert opts == {}
 
     def test_parse_three_element_entry(self, tmp_path):
@@ -659,10 +674,16 @@ class TestServiceDeployer:
 
     # _parse_dir_entry() / _flatten_dirs()
 
+    def test_parse_dir_entry_defaults(self, tmp_path):
+        d = self._make_deployer(tmp_path)
+        assert d._parse_dir_entry("/opt/a", {}) == (
+            "/opt/a", {"owner": "root:root", "mode": "0755"}
+        )
+
     def test_parse_dir_entry_tuple(self, tmp_path):
         d = self._make_deployer(tmp_path)
         assert d._parse_dir_entry(("/opt/a", {"mode": "0700"}), {}) == (
-            "/opt/a", {"mode": "0700"}
+            "/opt/a", {"owner": "root:root", "mode": "0700"}
         )
 
     def test_parse_dir_entry_callable(self, tmp_path):
@@ -671,14 +692,24 @@ class TestServiceDeployer:
             (lambda s, i: f"/opt/{i}", {"mode": "0700"}), {}, "i1"
         )
         assert path == "/opt/i1"
-        assert opts == {"mode": "0700"}
+        assert opts == {"owner": "root:root", "mode": "0700"}
+
+    def test_parse_dir_entry_rootless_keeps_opts(self, tmp_path):
+        from lib.rootless import RootlessLayout
+        d = self._make_deployer(
+            tmp_path, rootless=RootlessLayout.for_service("svc")
+        )
+        assert d._parse_dir_entry("/opt/a", {}) == ("/opt/a", {})
 
     def test_flatten_dirs_nested(self, tmp_path):
         d = self._make_deployer(tmp_path)
         items = d._flatten_dirs(
             ["/opt/a", [("/opt/b", {"mode": "0700"})]], {}
         )
-        assert items == [("/opt/a", {}), ("/opt/b", {"mode": "0700"})]
+        assert items == [
+            ("/opt/a", {"owner": "root:root", "mode": "0755"}),
+            ("/opt/b", {"owner": "root:root", "mode": "0700"}),
+        ]
 
     # images and daemon-reload
 
@@ -1064,6 +1095,23 @@ class TestServiceDeployer:
         d.deploy(hosts, secrets, create_jinja_env(tmp_path))
         chown_chmod = [c for c in mock_ssh.call_args_list if "chown" in str(c) or "chmod" in str(c)]
         assert len(chown_chmod) >= 1
+
+    @patch("lib.deploy.rsync_file", return_value=True)
+    @patch("lib.deploy.ssh_run")
+    def test_deploy_applies_default_file_and_dir_opts(self, mock_ssh, mock_rsync, tmp_path):
+        (tmp_path / "t.j2").write_text("x\n")
+        d = self._make_deployer(
+            tmp_path,
+            files=[("t.j2", "/etc/conf")],
+            setup_dirs=["/etc/svc"],
+        )
+        from lib.jinja import create_jinja_env
+        hosts = {"srv1": {"address": "s.example.com"}}
+        secrets = {"host": "srv1"}
+        d.deploy(hosts, secrets, create_jinja_env(tmp_path))
+        cmds = [c[0][1] for c in mock_ssh.call_args_list]
+        assert "chown root:root /etc/conf && chmod 0644 /etc/conf" in cmds
+        assert "chown root:root /etc/svc && chmod 0755 /etc/svc" in cmds
 
     @patch("lib.deploy.ssh_readlink", return_value="")
     @patch("lib.deploy.ssh_run")

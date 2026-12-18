@@ -13,6 +13,9 @@ from lib.jinja import create_jinja_env
 
 HOSTS_FILE = Path(__file__).resolve().parent.parent / 'secrets' / 'hosts.enc.yaml'
 TRAEFIK_DYNAMIC = '/etc/traefik/dynamic'
+DEFAULT_OWNER = 'root:root'
+DEFAULT_FILE_MODE = '0644'
+DEFAULT_DIR_MODE = '0755'
 
 
 def load_hosts() -> dict:
@@ -102,14 +105,22 @@ class ServiceDeployer:
             }
         return secrets
 
+    def _default_opts(self, opts, mode):
+        """Fill owner/mode defaults for non-rootless deploys."""
+        if self.rootless:
+            return opts or {}
+        merged = {'owner': DEFAULT_OWNER, 'mode': mode}
+        merged.update(opts or {})
+        return merged
+
     def _parse_file_entry(self, entry, secrets):
         """Expand callable entries in a file spec."""
         tpl = entry[0]
         remote_path = entry[1]
-        opts = entry[2] if len(entry) == 3 else {}
+        opts = entry[2] if len(entry) == 3 else None
         if callable(remote_path):
             remote_path = remote_path(secrets)
-        return tpl, remote_path, opts
+        return tpl, remote_path, self._default_opts(opts, DEFAULT_FILE_MODE)
 
     def _parse_symlink_entry(self, entry, secrets):
         """Expand callable entries in a symlink spec."""
@@ -246,12 +257,12 @@ class ServiceDeployer:
     def _parse_dir_entry(self, entry, secrets, instance_name=None):
         """Expand a directory spec into (path, options)."""
         if isinstance(entry, tuple):
-            d, opts = entry[0], entry[1] if len(entry) > 1 else {}
+            d, opts = entry[0], entry[1] if len(entry) > 1 else None
         else:
-            d, opts = entry, {}
+            d, opts = entry, None
         if callable(d):
             d = d(secrets, instance_name)
-        return d, opts
+        return d, self._default_opts(opts, DEFAULT_DIR_MODE)
 
     def _flatten_dirs(self, entries, secrets, instance_name=None):
         """Flatten nested directory spec lists."""
