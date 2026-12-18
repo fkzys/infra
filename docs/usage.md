@@ -322,6 +322,8 @@ python deploy.py issue --resolver gcore                  # Gcore DoH
 python deploy.py issue --resolver https://dns.google/dns-query  # custom DoH
 python deploy.py issue --resolver 1.1.1.1:53             # plain resolver
 python deploy.py issue --no-doh                          # system resolver
+python deploy.py diff                  # compare local cert and key with targets
+python deploy.py diff server1          # specific server
 python deploy.py distribute            # to all target servers
 python deploy.py distribute server1    # specific server
 python deploy.py renew                 # issue if <30 days + distribute

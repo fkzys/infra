@@ -17,6 +17,7 @@ Usage:
     python deploy.py status [--test]
     python deploy.py issue [--force] [--ca NAME|URL] [--test]
                            [--resolver NAME|URL|ADDR | --no-doh]
+    python deploy.py diff [HOST]
     python deploy.py distribute [HOST]
     python deploy.py renew [--ca NAME|URL] [--resolver NAME|URL|ADDR | --no-doh]
 """
@@ -27,6 +28,7 @@ import subprocess
 import time
 import signal
 import shutil
+import tempfile
 import argparse
 from pathlib import Path
 from datetime import datetime, timezone
@@ -34,7 +36,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib.sops import decrypt_sops
 from lib.deploy import load_hosts, resolve_target
-from lib.remote import ssh_run, rsync_file
+from lib.remote import RemoteError, ssh_read_file, ssh_run, rsync_file
 from lib.rootless import TLS_DIR
 
 BASE = Path(__file__).parent
@@ -238,6 +240,83 @@ def issue(secrets: dict, force: bool = False,
     return True
 
 
+def _select_targets(secrets: dict, only_host: str | None) -> list:
+    """Return configured targets, optionally filtered to one host."""
+    targets = secrets["targets"]
+    if only_host:
+        targets = [t for t in targets if t["host"] == only_host]
+        if not targets:
+            avail = ", ".join(t["host"] for t in secrets["targets"])
+            print(f"ERROR: '{only_host}' not in targets ({avail})", file=sys.stderr)
+            sys.exit(1)
+    return targets
+
+
+def _print_local_diff(local_path: Path, remote_path: str,
+                      local_content: str, remote_content: str):
+    """Print a unified diff between a remote file and its local source."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt") as lf, \
+         tempfile.NamedTemporaryFile(mode="w", suffix=".txt") as rf:
+        lf.write(local_content)
+        lf.flush()
+        rf.write(remote_content)
+        rf.flush()
+        subprocess.run([
+            "diff", "--color", "-u",
+            "--label", remote_path,
+            "--label", str(local_path),
+            rf.name, lf.name,
+        ])
+    print()
+
+
+def diff(secrets: dict, hosts: dict, only_host: str = None):
+    """Compare local certificate and key with target servers."""
+    domain = secrets["domain"]
+    crt, key = cert_paths(domain)
+
+    if not crt.exists() or not key.exists():
+        print("ERROR: no certificate in store, run 'issue' first", file=sys.stderr)
+        sys.exit(1)
+
+    local_files = [
+        (crt, f"{TLS_DIR}/{domain}.crt", crt.read_text()),
+        (key, f"{TLS_DIR}/{domain}.key", key.read_text()),
+    ]
+
+    failed = []
+    targets = _select_targets(secrets, only_host)
+    for t in targets:
+        host_ref = t["host"]
+        target, port = resolve_target(hosts, host_ref)
+        print(f"\n\033[1;36m── {host_ref} ({target}) ──\033[0m")
+
+        changed = False
+        reachable = True
+        for local, remote, local_content in local_files:
+            try:
+                remote_content = ssh_read_file(target, remote, port)
+            except RemoteError as exc:
+                print(f"  \033[1;35munreachable\033[0m: {exc}", file=sys.stderr)
+                failed.append(host_ref)
+                reachable = False
+                break
+            if local_content == remote_content:
+                print(f"  \033[0;32m✓\033[0m {remote} unchanged")
+            else:
+                changed = True
+                print(f"  \033[1;33m→\033[0m {remote} differs")
+                _print_local_diff(local, remote, local_content, remote_content)
+
+        if reachable and not changed:
+            print("  \033[0;32m✓\033[0m no changes")
+
+    if failed:
+        print(f"\n\033[1;33mResult:\033[0m {len(failed)} of {len(targets)} "
+              f"unreachable: {', '.join(failed)}", file=sys.stderr)
+        sys.exit(1)
+
+
 def distribute(secrets: dict, hosts: dict, only_host: str = None):
     """Push certificate and key to target servers at /opt/podman/tls/."""
     domain = secrets["domain"]
@@ -249,14 +328,7 @@ def distribute(secrets: dict, hosts: dict, only_host: str = None):
 
     remote_crt = f"{TLS_DIR}/{domain}.crt"
     remote_key = f"{TLS_DIR}/{domain}.key"
-
-    targets = secrets["targets"]
-    if only_host:
-        targets = [t for t in targets if t["host"] == only_host]
-        if not targets:
-            avail = ", ".join(t["host"] for t in secrets["targets"])
-            print(f"ERROR: '{only_host}' not in targets ({avail})", file=sys.stderr)
-            sys.exit(1)
+    targets = _select_targets(secrets, only_host)
 
     for t in targets:
         host_ref = t["host"]
@@ -341,8 +413,8 @@ CA examples:
 --resolver/--no-doh work with issue and renew; --ca also works with renew;
 --test works with issue and status only.""",
     )
-    parser.add_argument("command", choices=["status", "issue", "distribute", "renew"])
-    parser.add_argument("host", nargs="?", help="target host for distribute")
+    parser.add_argument("command", choices=["status", "issue", "diff", "distribute", "renew"])
+    parser.add_argument("host", nargs="?", help="target host for diff and distribute")
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
         "--ca", metavar="NAME|URL",
@@ -384,6 +456,8 @@ CA examples:
     elif args.command == "issue":
         issue(secrets, force=args.force, resolver=args.resolver,
               no_doh=args.no_doh, ca=args.ca, test=args.test)
+    elif args.command == "diff":
+        diff(secrets, hosts, only_host=args.host)
     elif args.command == "distribute":
         distribute(secrets, hosts, only_host=args.host)
     elif args.command == "renew":
